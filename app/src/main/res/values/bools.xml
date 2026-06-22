@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <bool name="require_all_files_access">true</bool>
+    <!-- Rivu Gallery does not use the separate Fossify Thank You purchase flow. -->
+    <bool name="hide_google_relations">true</bool>
+    <bool name="pretend_thank_you_installed">true</bool>
 </resources>

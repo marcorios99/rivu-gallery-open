@@ -153,6 +153,7 @@ import java.io.FileInputStream
 import java.io.FileNotFoundException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.concurrent.ConcurrentHashMap
 
 class MainActivity : SimpleActivity(), DirectoryOperationsListener {
     override var isSearchBarEnabled = true
@@ -161,6 +162,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         private const val PICK_MEDIA = 2
         private const val PICK_WALLPAPER = 3
         private const val LAST_MEDIA_CHECK_PERIOD = 3000L
+        private const val EMPTY_DIRECTORY_CONFIRMATION_DELAY = 10000L
     }
 
     private var mIsPickImageIntent = false
@@ -189,6 +191,8 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
     private var mTimeFormat = ""
     private var mLastMediaHandler = Handler()
     private var mTempShowHiddenHandler = Handler()
+    private var mEmptyDirectoryRetryHandler = Handler()
+    private val mPendingEmptyDirectories = ConcurrentHashMap<String, Long>()
     private var mZoomListener: MyRecyclerView.MyZoomListener? = null
     private var mLastMediaFetcher: MediaFetcher? = null
     private var mDirs = ArrayList<Directory>()
@@ -363,6 +367,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         mIsGettingDirs = false
         storeStateVariables()
         mLastMediaHandler.removeCallbacksAndMessages(null)
+        mEmptyDirectoryRetryHandler.removeCallbacksAndMessages(null)
     }
 
     override fun onStop() {
@@ -382,6 +387,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
 
     override fun onDestroy() {
         super.onDestroy()
+        mEmptyDirectoryRetryHandler.removeCallbacksAndMessages(null)
         if (!isChangingConfigurations) {
             config.temporarilyShowHidden = false
             config.temporarilyShowExcluded = false
@@ -1207,7 +1213,8 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
 
         // cached folders have been loaded, recheck folders one by one starting with the first displayed
         mLastMediaFetcher?.shouldStop = true
-        mLastMediaFetcher = MediaFetcher(applicationContext)
+        val mediaFetcher = MediaFetcher(applicationContext)
+        mLastMediaFetcher = mediaFetcher
         val getImages = mIsPickImageIntent || mIsGetImageContentIntent
         val getVideos = mIsPickVideoIntent || mIsGetVideoContentIntent
         val getImagesOnly = getImages && !getVideos
@@ -1220,9 +1227,10 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         val tempFolderPath = config.tempFolderPath
         val getProperFileSize = config.directorySorting and SORT_BY_SIZE != 0
         val dirPathsToRemove = ArrayList<String>()
-        val lastModifieds = mLastMediaFetcher!!.getLastModifieds()
-        val dateTakens = mLastMediaFetcher!!.getDateTakens()
+        val lastModifieds = mediaFetcher.getLastModifieds()
+        val dateTakens = mediaFetcher.getDateTakens()
         var directoriesChangedDuringScan = false
+        var shouldRetryEmptyDirectories = false
 
         if (
             config.showRecycleBinAtFolders
@@ -1244,7 +1252,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         }
 
         // fetch files from MediaStore only, unless the app has the MANAGE_EXTERNAL_STORAGE permission on Android 11+
-        val android11Files = mLastMediaFetcher?.getAndroid11FolderMedia(
+        val android11Files = mediaFetcher.getAndroid11FolderMedia(
             isPickImage = getImagesOnly,
             isPickVideo = getVideosOnly,
             favoritePaths = favoritePaths,
@@ -1254,7 +1262,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         )
         try {
             for (directory in dirs) {
-                if (mShouldStopFetching || isDestroyed || isFinishing) {
+                if (shouldStopDirectoryScan(mediaFetcher)) {
                     return
                 }
 
@@ -1271,7 +1279,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                             || grouping and GROUP_BY_LAST_MODIFIED_DAILY != 0
                             || grouping and GROUP_BY_LAST_MODIFIED_MONTHLY != 0
 
-                val curMedia = mLastMediaFetcher!!.getFilesFrom(
+                val curMedia = mediaFetcher.getFilesFrom(
                     curPath = directory.path,
                     isPickImage = getImagesOnly,
                     isPickVideo = getVideosOnly,
@@ -1285,7 +1293,33 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                     android11Files = android11Files
                 )
 
-                val isManagedEmptyFolder = curMedia.isEmpty() && config.isManagedFolder(directory.path) && File(directory.path).isDirectory
+                if (mediaFetcher.shouldStop) {
+                    return
+                }
+
+                if (curMedia.isNotEmpty()) {
+                    mPendingEmptyDirectories.remove(directory.path)
+                } else if (directory.mediaCnt > 0 || directory.tmb.isNotBlank()) {
+                    val now = System.currentTimeMillis()
+                    val firstEmptyResultAt =
+                        mPendingEmptyDirectories.putIfAbsent(directory.path, now) ?: now
+                    if (now - firstEmptyResultAt < EMPTY_DIRECTORY_CONFIRMATION_DELAY) {
+                        shouldRetryEmptyDirectories = true
+                        Log.d(
+                            "RivuMediaScan",
+                            "ignoring unconfirmed empty result path=${directory.path} " +
+                                "previousCount=${directory.mediaCnt}"
+                        )
+                        continue
+                    }
+
+                    mPendingEmptyDirectories.remove(directory.path)
+                }
+
+                val isManagedEmptyFolder =
+                    curMedia.isEmpty() &&
+                        config.isManagedFolder(directory.path) &&
+                        File(directory.path).isDirectory
                 val newDir = if (curMedia.isEmpty()) {
                     if (isManagedEmptyFolder) {
                         Log.d("RivuManaged", "keeping empty managed folder path=${directory.path}")
@@ -1309,48 +1343,46 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                     )
                 }
 
-                // we are looping through the already displayed folders looking for changes, do not do anything if nothing changed
-                if (directory.copy(subfoldersCount = 0, subfoldersMediaCount = 0) == newDir) {
-                    continue
-                }
+                // We are looping through the displayed folders looking for changes.
+                if (directory.copy(subfoldersCount = 0, subfoldersMediaCount = 0) != newDir) {
+                    directory.apply {
+                        tmb = newDir.tmb
+                        name = newDir.name
+                        mediaCnt = newDir.mediaCnt
+                        modified = newDir.modified
+                        taken = newDir.taken
+                        this@apply.size = newDir.size
+                        types = newDir.types
+                        sortValue = getDirectorySortingValue(curMedia, path, name, size, mediaCnt)
+                    }
 
-                directory.apply {
-                    tmb = newDir.tmb
-                    name = newDir.name
-                    mediaCnt = newDir.mediaCnt
-                    modified = newDir.modified
-                    taken = newDir.taken
-                    this@apply.size = newDir.size
-                    types = newDir.types
-                    sortValue = getDirectorySortingValue(curMedia, path, name, size, mediaCnt)
-                }
+                    directoriesChangedDuringScan = true
 
-                directoriesChangedDuringScan = true
+                    // Update the local cache without blocking the directory scan.
+                    updateDBDirectory(directory)
+                    if (!directory.isRecycleBin() && !directory.areFavorites()) {
+                        Thread {
+                            try {
+                                mediaDB.insertAll(curMedia)
+                            } catch (ignored: Exception) {
+                            }
+                        }.start()
+                    }
 
-                // update directories and media files in the local db, delete invalid items. Intentionally creating a new thread
-                updateDBDirectory(directory)
-                if (!directory.isRecycleBin() && !directory.areFavorites()) {
-                    Thread {
-                        try {
-                            mediaDB.insertAll(curMedia)
-                        } catch (ignored: Exception) {
-                        }
-                    }.start()
-                }
-
-                if (!directory.isRecycleBin()) {
-                    getCachedMedia(directory.path, getVideosOnly, getImagesOnly) {
-                        val mediaToDelete = ArrayList<Medium>()
-                        it.forEach {
-                            if (!curMedia.contains(it)) {
-                                val medium = it as? Medium
-                                val path = medium?.path
-                                if (path != null) {
-                                    mediaToDelete.add(medium)
+                    if (!directory.isRecycleBin()) {
+                        getCachedMedia(directory.path, getVideosOnly, getImagesOnly) {
+                            val mediaToDelete = ArrayList<Medium>()
+                            it.forEach {
+                                if (!curMedia.contains(it)) {
+                                    val medium = it as? Medium
+                                    val path = medium?.path
+                                    if (path != null) {
+                                        mediaToDelete.add(medium)
+                                    }
                                 }
                             }
+                            mediaDB.deleteMedia(*mediaToDelete.toTypedArray())
                         }
-                        mediaDB.deleteMedia(*mediaToDelete.toTypedArray())
                     }
                 }
             }
@@ -1366,7 +1398,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         } catch (ignored: Exception) {
         }
 
-        val foldersToScan = mLastMediaFetcher!!.getFoldersToScan()
+        val foldersToScan = mediaFetcher.getFoldersToScan()
         foldersToScan.remove(FAVORITES)
         if (config.showRecycleBinAtFolders) {
             if (foldersToScan.contains(RECYCLE_BIN)) {
@@ -1385,7 +1417,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
 
         // check the remaining folders which were not cached at all yet
         for (folder in foldersToScan) {
-            if (mShouldStopFetching || isDestroyed || isFinishing) {
+            if (shouldStopDirectoryScan(mediaFetcher)) {
                 return
             }
 
@@ -1401,7 +1433,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                     || grouping and GROUP_BY_LAST_MODIFIED_DAILY != 0
                     || grouping and GROUP_BY_LAST_MODIFIED_MONTHLY != 0
 
-            val newMedia = mLastMediaFetcher!!.getFilesFrom(
+            val newMedia = mediaFetcher.getFilesFrom(
                 curPath = folder,
                 isPickImage = getImagesOnly,
                 isPickVideo = getVideosOnly,
@@ -1465,6 +1497,15 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             binding.directoriesRefreshLayout.isRefreshing = false
             checkPlaceholderVisibility(dirs)
         }
+
+        if (shouldRetryEmptyDirectories) {
+            mEmptyDirectoryRetryHandler.removeCallbacksAndMessages(null)
+            mEmptyDirectoryRetryHandler.postDelayed({
+                if (!isDestroyed && !isFinishing) {
+                    getDirectories()
+                }
+            }, EMPTY_DIRECTORY_CONFIRMATION_DELAY)
+        }
         Log.d("RivuRename", "gotDirectories main scan end duration=${System.currentTimeMillis() - gotDirectoriesStartedAt}ms")
 
         checkInvalidDirectories(dirs)
@@ -1495,6 +1536,10 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
 
         mDirs = dirs.clone() as ArrayList<Directory>
         Log.d("RivuRename", "gotDirectories fully end duration=${System.currentTimeMillis() - gotDirectoriesStartedAt}ms")
+    }
+
+    private fun shouldStopDirectoryScan(mediaFetcher: MediaFetcher): Boolean {
+        return mShouldStopFetching || mediaFetcher.shouldStop || isDestroyed || isFinishing
     }
 
     private fun rememberVisibleFoldersAsManaged(dirs: ArrayList<Directory>) {

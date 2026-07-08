@@ -128,6 +128,7 @@ import org.fossify.gallery.helpers.LOCATION_INTERNAL
 import org.fossify.gallery.helpers.MAX_COLUMN_COUNT
 import org.fossify.gallery.helpers.MONTH_MILLISECONDS
 import org.fossify.gallery.helpers.MediaFetcher
+import org.fossify.gallery.helpers.MediaStoreSyncRepository
 import org.fossify.gallery.helpers.NAV_MEDIA_TYPE
 import org.fossify.gallery.helpers.PICKED_PATHS
 import org.fossify.gallery.helpers.RECYCLE_BIN
@@ -177,6 +178,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
     private var mShouldStopFetching = false
     private var mWasDefaultFolderChecked = false
     private var mWasMediaManagementPromptShown = false
+    private var mIsSyncingMediaStore = false
 
     // used at "Group direct subfolders" for navigation
     private var mCurrentPathPrefix = ""
@@ -621,7 +623,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             if (config.showAll) {
                 showAllMedia()
             } else {
-                getDirectories()
+                syncMediaStoreAndLoadDirectories()
             }
 
             setupLayoutManager()
@@ -640,6 +642,34 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
 
         getCachedDirectories(getVideos && !getImages, getImages && !getVideos) {
             gotDirectories(addTempFolderIfNeeded(it))
+        }
+    }
+
+    private fun syncMediaStoreAndLoadDirectories() {
+        if (!isRPlus()) {
+            getDirectories()
+            return
+        }
+
+        if (mIsSyncingMediaStore) {
+            return
+        }
+
+        mIsSyncingMediaStore = true
+        ensureBackgroundThread {
+            val result = MediaStoreSyncRepository(applicationContext).syncIncrementally()
+            runOnUiThread {
+                mIsSyncingMediaStore = false
+                if (isDestroyed || isFinishing) {
+                    return@runOnUiThread
+                }
+
+                if (result.success) {
+                    refreshAlbumListFromCache()
+                } else {
+                    getDirectories()
+                }
+            }
         }
     }
 
@@ -1818,11 +1848,42 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             mPendingMediaStorePath = null
 
             if (pendingPath == null) {
-                getDirectories()
+                if (isRPlus()) {
+                    syncMediaStoreAndLoadDirectories()
+                } else {
+                    getDirectories()
+                }
             } else {
-                refreshChangedDirectory(pendingPath)
+                if (isRPlus()) {
+                    refreshMediaStoreDeltaOrFallback(pendingPath)
+                } else {
+                    refreshChangedDirectory(pendingPath)
+                }
             }
         }, MEDIA_STORE_REFRESH_DEBOUNCE)
+    }
+
+    private fun refreshMediaStoreDeltaOrFallback(changedPath: String) {
+        if (mIsSyncingMediaStore) {
+            return
+        }
+
+        mIsSyncingMediaStore = true
+        ensureBackgroundThread {
+            val result = MediaStoreSyncRepository(applicationContext).syncIncrementally()
+            runOnUiThread {
+                mIsSyncingMediaStore = false
+                if (isDestroyed || isFinishing) {
+                    return@runOnUiThread
+                }
+
+                if (result.success) {
+                    refreshAlbumListFromCache()
+                } else {
+                    refreshChangedDirectory(changedPath)
+                }
+            }
+        }
     }
 
     private fun refreshChangedDirectory(changedPath: String) {

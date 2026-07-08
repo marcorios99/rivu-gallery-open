@@ -5,23 +5,29 @@ import org.fossify.gallery.models.Medium
 
 @Dao
 interface MediumDao {
-    @Query("SELECT filename, full_path, parent_path, last_modified, date_taken, size, type, video_duration, is_favorite, deleted_ts, media_store_id FROM media WHERE deleted_ts = 0 AND parent_path = :path COLLATE NOCASE")
+    @Query("SELECT * FROM media WHERE deleted_ts = 0 AND parent_path = :path COLLATE NOCASE")
     fun getMediaFromPath(path: String): List<Medium>
 
-    @Query("SELECT filename, full_path, parent_path, last_modified, date_taken, size, type, video_duration, is_favorite, deleted_ts, media_store_id FROM media WHERE deleted_ts = 0 AND is_favorite = 1")
+    @Query("SELECT * FROM media WHERE deleted_ts = 0 AND is_favorite = 1")
     fun getFavorites(): List<Medium>
 
     @Query("SELECT COUNT(filename) FROM media WHERE deleted_ts = 0 AND is_favorite = 1")
     fun getFavoritesCount(): Long
 
-    @Query("SELECT filename, full_path, parent_path, last_modified, date_taken, size, type, video_duration, is_favorite, deleted_ts, media_store_id FROM media WHERE deleted_ts != 0")
+    @Query("SELECT * FROM media WHERE deleted_ts != 0")
     fun getDeletedMedia(): List<Medium>
 
     @Query("SELECT COUNT(filename) FROM media WHERE deleted_ts != 0")
     fun getDeletedMediaCount(): Long
 
-    @Query("SELECT filename, full_path, parent_path, last_modified, date_taken, size, type, video_duration, is_favorite, deleted_ts, media_store_id FROM media WHERE deleted_ts < :timestmap AND deleted_ts != 0")
+    @Query("SELECT * FROM media WHERE deleted_ts < :timestmap AND deleted_ts != 0")
     fun getOldRecycleBinItems(timestmap: Long): List<Medium>
+
+    @Query("SELECT * FROM media WHERE media_store_volume = :volumeName")
+    fun getMediaFromVolume(volumeName: String): List<Medium>
+
+    @Query("SELECT * FROM media WHERE media_store_volume = :volumeName AND media_store_id = :mediaStoreId LIMIT 1")
+    fun getMediaFromStoreId(volumeName: String, mediaStoreId: Long): Medium?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insert(medium: Medium)
@@ -34,6 +40,9 @@ interface MediumDao {
 
     @Query("DELETE FROM media WHERE full_path = :path COLLATE NOCASE")
     fun deleteMediumPath(path: String)
+
+    @Query("DELETE FROM media WHERE full_path IN (:paths)")
+    fun deleteMediumPaths(paths: List<String>)
 
     @Query("UPDATE OR REPLACE media SET filename = :newFilename, full_path = :newFullPath, parent_path = :newParentPath WHERE full_path = :oldPath COLLATE NOCASE")
     fun updateMedium(oldPath: String, newParentPath: String, newFilename: String, newFullPath: String)

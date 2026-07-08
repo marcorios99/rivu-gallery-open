@@ -14,6 +14,7 @@ import org.fossify.commons.dialogs.FilePickerDialog
 import org.fossify.commons.extensions.*
 import org.fossify.commons.helpers.ensureBackgroundThread
 import org.fossify.commons.helpers.isPiePlus
+import org.fossify.commons.helpers.isRPlus
 import org.fossify.gallery.R
 import org.fossify.gallery.dialogs.StoragePermissionRequiredDialog
 import org.fossify.gallery.extensions.addPathToDB
@@ -36,7 +37,7 @@ open class SimpleActivity : BaseSimpleActivity() {
                 null
             }
 
-            if (path != null) {
+            if (path != null && !isRPlus()) {
                 ensureBackgroundThread {
                     updateDirectoryPath(path.getParentPath())
                     addPathToDB(path)

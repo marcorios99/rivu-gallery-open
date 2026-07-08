@@ -106,6 +106,7 @@ import org.fossify.gallery.helpers.TYPE_VIDEOS
 import org.fossify.gallery.interfaces.DateTakensDao
 import org.fossify.gallery.interfaces.DirectoryDao
 import org.fossify.gallery.interfaces.FavoritesDao
+import org.fossify.gallery.interfaces.MediaStoreSyncStateDao
 import org.fossify.gallery.interfaces.MediumDao
 import org.fossify.gallery.interfaces.WidgetsDao
 import org.fossify.gallery.models.AlbumCover
@@ -141,6 +142,9 @@ val Context.directoryDB: DirectoryDao
 
 val Context.favoritesDB: FavoritesDao
     get() = GalleryDatabase.getInstance(applicationContext).FavoritesDao()
+
+val Context.mediaStoreSyncStateDB: MediaStoreSyncStateDao
+    get() = GalleryDatabase.getInstance(applicationContext).MediaStoreSyncStateDao()
 
 val Context.dateTakensDB: DateTakensDao
     get() = GalleryDatabase.getInstance(applicationContext).DateTakensDao()
@@ -1224,6 +1228,7 @@ fun Context.addPathToDB(path: String) {
                 videoDuration = videoDuration,
                 isFavorite = isFavorite,
                 deletedTS = 0L,
+                mediaStoreVolume = "",
                 mediaStoreId = 0L
             )
 
@@ -1262,7 +1267,7 @@ fun Context.createDirectoryFromMedia(
     }
 
     val isSortingAscending = config.directorySorting.isSortingAscending()
-    val defaultMedium = Medium(0, "", "", "", 0L, 0L, 0L, 0, 0, false, 0L, 0L)
+    val defaultMedium = Medium(0, "", "", "", 0L, 0L, 0L, 0, 0, false, 0L, "", 0L)
     val firstItem = curMedia.firstOrNull() ?: defaultMedium
     val lastItem = curMedia.lastOrNull() ?: defaultMedium
     val dirName = checkAppendingHidden(path, hiddenString, includedFolders, noMediaFolders)
@@ -1384,6 +1389,62 @@ fun Context.updateDirectoryPath(path: String) {
         noMediaFolders = noMediaFolders
     )
     updateDBDirectory(directory)
+}
+
+fun Context.refreshDirectoriesFromCache(paths: Set<String>) {
+    if (paths.isEmpty()) {
+        return
+    }
+
+    val hiddenString = getString(R.string.hidden)
+    val albumCovers = config.parseAlbumCovers()
+    val includedFolders = config.includedFolders
+    val noMediaFolders = getNoMediaFoldersSync()
+    val getProperFileSize = config.directorySorting and SORT_BY_SIZE != 0
+    val mediaFetcher = MediaFetcher(this)
+
+    paths.filter { it.isNotBlank() && it != FAVORITES && it != RECYCLE_BIN }.forEach { path ->
+        val currentMedia = try {
+            ArrayList(mediaDB.getMediaFromPath(path))
+        } catch (e: Exception) {
+            ArrayList()
+        }
+
+        if (currentMedia.isEmpty()) {
+            if (config.isManagedFolder(path) && File(path).isDirectory) {
+                val name = checkAppendingHidden(path, hiddenString, includedFolders, noMediaFolders)
+                val directory = Directory(
+                    id = null,
+                    path = path,
+                    tmb = "",
+                    name = name,
+                    mediaCnt = 0,
+                    modified = File(path).lastModified(),
+                    taken = 0L,
+                    size = 0L,
+                    location = LOCATION_INTERNAL,
+                    types = 0,
+                    sortValue = getDirectorySortingValue(ArrayList(), path, name, 0L, 0)
+                )
+                directoryDB.insert(directory)
+            } else {
+                directoryDB.deleteDirPath(path)
+            }
+            return@forEach
+        }
+
+        mediaFetcher.sortMedia(currentMedia, config.getFolderSorting(path))
+        val directory = createDirectoryFromMedia(
+            path = path,
+            curMedia = currentMedia,
+            albumCovers = albumCovers,
+            hiddenString = hiddenString,
+            includedFolders = includedFolders,
+            getProperFileSize = getProperFileSize,
+            noMediaFolders = noMediaFolders
+        )
+        directoryDB.insert(directory)
+    }
 }
 
 fun Context.getFileDateTaken(path: String): Long {

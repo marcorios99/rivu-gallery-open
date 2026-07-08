@@ -12,7 +12,13 @@ import java.io.Serializable
 import java.util.Calendar
 import java.util.Locale
 
-@Entity(tableName = "media", indices = [(Index(value = ["full_path"], unique = true))])
+@Entity(
+    tableName = "media",
+    indices = [
+        Index(value = ["full_path"], unique = true),
+        Index(value = ["media_store_volume", "media_store_id"])
+    ]
+)
 data class Medium(
     @PrimaryKey(autoGenerate = true) var id: Long?,
     @ColumnInfo(name = "filename") var name: String,
@@ -25,12 +31,13 @@ data class Medium(
     @ColumnInfo(name = "video_duration") var videoDuration: Int,
     @ColumnInfo(name = "is_favorite") var isFavorite: Boolean,
     @ColumnInfo(name = "deleted_ts") var deletedTS: Long,
+    @ColumnInfo(name = "media_store_volume") var mediaStoreVolume: String,
     @ColumnInfo(name = "media_store_id") var mediaStoreId: Long,
 
     @Ignore var gridPosition: Int = 0   // used at grid view decoration at Grouping enabled
 ) : Serializable, ThumbnailItem() {
 
-    constructor() : this(null, "", "", "", 0L, 0L, 0L, 0, 0, false, 0L, 0L, 0)
+    constructor() : this(null, "", "", "", 0L, 0L, 0L, 0, 0, false, 0L, "", 0L, 0)
 
     companion object {
         private const val serialVersionUID = -6553149366975655L

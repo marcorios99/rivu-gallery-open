@@ -26,20 +26,6 @@ open class SimpleActivity : BaseSimpleActivity() {
     private var dialog: AlertDialog? = null
     private var spoofPackageNameForCommonsCheck = false
     private val mediaStoreChangeHandler = Handler(Looper.getMainLooper())
-    private var pendingMediaStoreChangedPath: String? = null
-    private var shouldRefreshAllMediaStoreChanges = false
-
-    private val mediaStoreChangeRunnable = Runnable {
-        val changedPath = if (shouldRefreshAllMediaStoreChanges) {
-            null
-        } else {
-            pendingMediaStoreChangedPath
-        }
-
-        pendingMediaStoreChangedPath = null
-        shouldRefreshAllMediaStoreChanges = false
-        onMediaStoreChanged(changedPath)
-    }
 
     private val observer = object : ContentObserver(null) {
         override fun onChange(selfChange: Boolean, uri: Uri?) {
@@ -66,15 +52,15 @@ open class SimpleActivity : BaseSimpleActivity() {
     }
 
     private fun scheduleMediaStoreRefresh(path: String?) {
-        if (path == null) {
-            shouldRefreshAllMediaStoreChanges = true
-            pendingMediaStoreChangedPath = null
-        } else if (!shouldRefreshAllMediaStoreChanges) {
-            pendingMediaStoreChangedPath = path
-        }
+        mediaStoreChangeHandler.removeCallbacksAndMessages(null)
 
-        mediaStoreChangeHandler.removeCallbacks(mediaStoreChangeRunnable)
-        mediaStoreChangeHandler.postDelayed(mediaStoreChangeRunnable, 400L)
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            onMediaStoreChanged(path)
+        } else {
+            mediaStoreChangeHandler.post {
+                onMediaStoreChanged(path)
+            }
+        }
     }
 
     override fun getAppIconIDs() = arrayListOf(
@@ -141,9 +127,7 @@ open class SimpleActivity : BaseSimpleActivity() {
         } catch (ignored: Exception) {
         }
 
-        mediaStoreChangeHandler.removeCallbacks(mediaStoreChangeRunnable)
-        pendingMediaStoreChangedPath = null
-        shouldRefreshAllMediaStoreChanges = false
+        mediaStoreChangeHandler.removeCallbacksAndMessages(null)
     }
 
     protected fun showAddIncludedFolderDialog(callback: () -> Unit) {

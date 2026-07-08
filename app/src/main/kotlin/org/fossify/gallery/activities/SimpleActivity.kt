@@ -3,6 +3,8 @@ package org.fossify.gallery.activities
 import android.database.ContentObserver
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore.Images
 import android.provider.MediaStore.Video
 import android.view.WindowManager
@@ -23,18 +25,56 @@ open class SimpleActivity : BaseSimpleActivity() {
 
     private var dialog: AlertDialog? = null
     private var spoofPackageNameForCommonsCheck = false
+    private val mediaStoreChangeHandler = Handler(Looper.getMainLooper())
+    private var pendingMediaStoreChangedPath: String? = null
+    private var shouldRefreshAllMediaStoreChanges = false
+
+    private val mediaStoreChangeRunnable = Runnable {
+        val changedPath = if (shouldRefreshAllMediaStoreChanges) {
+            null
+        } else {
+            pendingMediaStoreChangedPath
+        }
+
+        pendingMediaStoreChangedPath = null
+        shouldRefreshAllMediaStoreChanges = false
+        onMediaStoreChanged(changedPath)
+    }
 
     private val observer = object : ContentObserver(null) {
         override fun onChange(selfChange: Boolean, uri: Uri?) {
             super.onChange(selfChange, uri)
-            if (uri != null) {
-                val path = getRealPathFromURI(uri)
-                if (path != null) {
+            val path = if (uri != null) {
+                getRealPathFromURI(uri)
+            } else {
+                null
+            }
+
+            if (path != null) {
+                ensureBackgroundThread {
                     updateDirectoryPath(path.getParentPath())
                     addPathToDB(path)
                 }
             }
+
+            scheduleMediaStoreRefresh(path)
         }
+    }
+
+    protected open fun onMediaStoreChanged(changedPath: String?) {
+        // Activities can override this if they need to refresh their UI.
+    }
+
+    private fun scheduleMediaStoreRefresh(path: String?) {
+        if (path == null) {
+            shouldRefreshAllMediaStoreChanges = true
+            pendingMediaStoreChangedPath = null
+        } else if (!shouldRefreshAllMediaStoreChanges) {
+            pendingMediaStoreChangedPath = path
+        }
+
+        mediaStoreChangeHandler.removeCallbacks(mediaStoreChangeRunnable)
+        mediaStoreChangeHandler.postDelayed(mediaStoreChangeRunnable, 400L)
     }
 
     override fun getAppIconIDs() = arrayListOf(
@@ -100,6 +140,10 @@ open class SimpleActivity : BaseSimpleActivity() {
             contentResolver.unregisterContentObserver(observer)
         } catch (ignored: Exception) {
         }
+
+        mediaStoreChangeHandler.removeCallbacks(mediaStoreChangeRunnable)
+        pendingMediaStoreChangedPath = null
+        shouldRefreshAllMediaStoreChanges = false
     }
 
     protected fun showAddIncludedFolderDialog(callback: () -> Unit) {

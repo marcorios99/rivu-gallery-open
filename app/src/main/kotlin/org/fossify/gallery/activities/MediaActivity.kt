@@ -27,8 +27,6 @@ import org.fossify.commons.extensions.deleteFiles
 import org.fossify.commons.extensions.getDoesFilePathExist
 import org.fossify.commons.extensions.getFilenameFromPath
 import org.fossify.commons.extensions.getIsPathDirectory
-import org.fossify.commons.extensions.getLatestMediaByDateId
-import org.fossify.commons.extensions.getLatestMediaId
 import org.fossify.commons.extensions.getProperBackgroundColor
 import org.fossify.commons.extensions.getProperPrimaryColor
 import org.fossify.commons.extensions.getProperTextColor
@@ -120,8 +118,6 @@ import java.io.IOException
 
 class MediaActivity : SimpleActivity(), MediaOperationsListener {
     override var isSearchBarEnabled = true
-    
-    private val LAST_MEDIA_CHECK_PERIOD = 500L
 
     private var mPath = ""
     private var mIsGetImageIntent = false
@@ -135,9 +131,6 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
     private var mShowLoadingIndicator = true
     private var mWasFullscreenViewOpen = false
     private var mLastSearchedText = ""
-    private var mLatestMediaId = 0L
-    private var mLatestMediaDateId = 0L
-    private var mLastMediaHandler = Handler()
     private var mTempShowHiddenHandler = Handler()
     private var mCurrAsyncTask: GetMediaAsynctask? = null
     private var mZoomListener: MyRecyclerView.MyZoomListener? = null
@@ -281,7 +274,6 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
         mIsGettingMedia = false
         binding.mediaRefreshLayout.isRefreshing = false
         storeStateVariables()
-        mLastMediaHandler.removeCallbacksAndMessages(null)
 
         if (!mMedia.isEmpty()) {
             mCurrAsyncTask?.stopFetching()
@@ -548,29 +540,6 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
         val viewType = config.getFolderViewType(if (mShowAll) SHOW_ALL else mPath)
         val scrollHorizontally = config.scrollHorizontally && viewType == VIEW_TYPE_GRID
         binding.mediaFastscroller.setScrollVertically(!scrollHorizontally)
-    }
-
-    private fun checkLastMediaChanged() {
-        if (isDestroyed || config.getFolderSorting(mPath) and SORT_BY_RANDOM != 0) {
-            return
-        }
-
-        mLastMediaHandler.removeCallbacksAndMessages(null)
-        mLastMediaHandler.postDelayed({
-            ensureBackgroundThread {
-                val mediaId = getLatestMediaId()
-                val mediaDateId = getLatestMediaByDateId()
-                if (mLatestMediaId != mediaId || mLatestMediaDateId != mediaDateId) {
-                    mLatestMediaId = mediaId
-                    mLatestMediaDateId = mediaDateId
-                    runOnUiThread {
-                        getMedia()
-                    }
-                } else {
-                    checkLastMediaChanged()
-                }
-            }
-        }, LAST_MEDIA_CHECK_PERIOD)
     }
 
     private fun showSortingDialog() {
@@ -1098,7 +1067,6 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
 
     private fun gotMedia(media: ArrayList<ThumbnailItem>, isFromCache: Boolean) {
         mIsGettingMedia = false
-        checkLastMediaChanged()
         mMedia = media
 
         runOnUiThread {
@@ -1114,8 +1082,6 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
             setupAdapter()
         }
 
-        mLatestMediaId = getLatestMediaId()
-        mLatestMediaDateId = getLatestMediaByDateId()
         if (!isFromCache) {
             val mediaToInsert = mMedia
                 .filter { it is Medium && it.deletedTS == 0L }.map { it as Medium }

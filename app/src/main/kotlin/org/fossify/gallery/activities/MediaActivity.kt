@@ -36,6 +36,7 @@ import org.fossify.commons.extensions.deleteFiles
 import org.fossify.commons.extensions.getDoesFilePathExist
 import org.fossify.commons.extensions.getFilenameFromPath
 import org.fossify.commons.extensions.getIsPathDirectory
+import org.fossify.commons.extensions.getParentPath
 import org.fossify.commons.extensions.getProperBackgroundColor
 import org.fossify.commons.extensions.getProperPrimaryColor
 import org.fossify.commons.extensions.getProperTextColor
@@ -91,6 +92,7 @@ import org.fossify.gallery.extensions.mediaDB
 import org.fossify.gallery.extensions.movePathsInRecycleBin
 import org.fossify.gallery.extensions.openPath
 import org.fossify.gallery.extensions.openRecycleBin
+import org.fossify.gallery.extensions.refreshDirectoriesFromCache
 import org.fossify.gallery.extensions.restoreRecycleBinPaths
 import org.fossify.gallery.extensions.showRecycleBinEmptyingDialog
 import org.fossify.gallery.extensions.showRestoreConfirmationDialog
@@ -1231,7 +1233,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
 
             movePathsInRecycleBin(filtered.map { it.path } as ArrayList<String>) {
                 if (it) {
-                    deleteFilteredFiles(filtered)
+                    deleteFilteredFiles(filtered, movedToRecycleBin = true)
                 } else {
                     toast(org.fossify.commons.R.string.unknown_error_occurred)
                 }
@@ -1243,7 +1245,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
                 filtered.size
             )
             toast(deletingItems)
-            deleteFilteredFiles(filtered)
+            deleteFilteredFiles(filtered, movedToRecycleBin = false)
         }
     }
 
@@ -1251,30 +1253,55 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
         return intent.getBooleanExtra(SKIP_AUTHENTICATION, false)
     }
 
-    private fun deleteFilteredFiles(filtered: ArrayList<FileDirItem>) {
+    private fun deleteFilteredFiles(filtered: ArrayList<FileDirItem>, movedToRecycleBin: Boolean) {
+        val deletedPaths = filtered.map { it.path }
+        val deletedPathSet = deletedPaths.toHashSet()
+        val affectedParentPaths = deletedPaths
+            .map { it.getParentPath() }
+            .filter { it.isNotBlank() && it != RECYCLE_BIN }
+            .toSet()
+
         deleteFiles(filtered) {
             if (!it) {
                 toast(org.fossify.commons.R.string.unknown_error_occurred)
                 return@deleteFiles
             }
 
-            mMedia.removeAll { filtered.map { it.path }.contains((it as? Medium)?.path) }
+            mMedia.removeAll { deletedPathSet.contains((it as? Medium)?.path) }
+            getMediaAdapter()?.updateMedia(mMedia.clone() as ArrayList<ThumbnailItem>)
 
             ensureBackgroundThread {
-                val useRecycleBin = config.useRecycleBin
-                filtered.forEach {
-                    if (it.path.startsWith(recycleBinPath) || !useRecycleBin) {
-                        deleteDBPath(it.path)
+                if (!movedToRecycleBin) {
+                    val recycleBinDeletedPaths = deletedPaths.filter { it.startsWith(recycleBinPath) }
+                    val regularDeletedPaths = deletedPaths.filterNot { it.startsWith(recycleBinPath) }
+
+                    recycleBinDeletedPaths.forEach { deleteDBPath(it) }
+                    if (regularDeletedPaths.isNotEmpty()) {
+                        mediaDB.deleteMediumPaths(regularDeletedPaths)
                     }
                 }
+
+                refreshDirectoriesFromCache(affectedParentPaths)
             }
 
-            if (mMedia.isEmpty()) {
-                deleteDirectoryIfEmpty()
-                deleteDBDirectory()
-                finish()
+            if (mMedia.none { it is Medium }) {
+                mMedia.clear()
+                getMediaAdapter()?.updateMedia(arrayListOf<ThumbnailItem>())
+                showEmptyAlbumState()
             }
         }
+    }
+
+    private fun showEmptyAlbumState() {
+        if (mPath == RECYCLE_BIN) {
+            binding.mediaEmptyTextPlaceholder.setText(org.fossify.commons.R.string.no_items_found)
+        } else {
+            binding.mediaEmptyTextPlaceholder.setText(R.string.no_media_with_filters)
+        }
+
+        binding.mediaEmptyTextPlaceholder.beVisible()
+        binding.mediaEmptyTextPlaceholder2.beVisibleIf(mPath != RECYCLE_BIN)
+        binding.mediaFastscroller.beGone()
     }
 
     override fun refreshItems() {

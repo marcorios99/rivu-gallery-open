@@ -1,8 +1,6 @@
 package org.fossify.gallery.helpers
 
-import android.content.ContentResolver
 import android.content.Context
-import android.os.Bundle
 import android.provider.BaseColumns
 import android.provider.MediaStore
 import android.provider.MediaStore.Files
@@ -14,9 +12,9 @@ import org.fossify.commons.extensions.getStringValue
 import org.fossify.commons.extensions.isGif
 import org.fossify.commons.extensions.isImageFast
 import org.fossify.commons.extensions.isRawFast
-import org.fossify.commons.extensions.isRPlus
 import org.fossify.commons.extensions.isSvg
 import org.fossify.commons.extensions.isVideoFast
+import org.fossify.commons.helpers.isRPlus
 import org.fossify.gallery.extensions.config
 import org.fossify.gallery.extensions.favoritesDB
 import org.fossify.gallery.extensions.mediaDB
@@ -26,6 +24,11 @@ import org.fossify.gallery.models.MediaStoreSyncState
 import org.fossify.gallery.models.Medium
 
 class MediaStoreSyncRepository(private val context: Context) {
+    private companion object {
+        const val GENERATION_ADDED = "generation_added"
+        const val GENERATION_MODIFIED = "generation_modified"
+    }
+
     data class SyncResult(
         val success: Boolean,
         val changedParentPaths: Set<String> = emptySet(),
@@ -153,27 +156,22 @@ class MediaStoreSyncRepository(private val context: Context) {
             Images.Media.DATE_TAKEN,
             Images.Media.SIZE,
             MediaStore.MediaColumns.DURATION,
-            MediaStore.MediaColumns.GENERATION_ADDED,
-            MediaStore.MediaColumns.GENERATION_MODIFIED
+            GENERATION_ADDED,
+            GENERATION_MODIFIED
         )
         val uri = Files.getContentUri(volumeName)
-
-        val queryArgs = Bundle().apply {
-            putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, arrayOf(BaseColumns._ID))
-            putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_ASCENDING)
-            if (lastGeneration != null) {
-                putString(
-                    ContentResolver.QUERY_ARG_SQL_SELECTION,
-                    "(${MediaStore.MediaColumns.GENERATION_ADDED} > ? OR ${MediaStore.MediaColumns.GENERATION_MODIFIED} > ?)"
-                )
-                putStringArray(
-                    ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,
-                    arrayOf(lastGeneration.toString(), lastGeneration.toString())
-                )
-            }
+        val selection = if (lastGeneration == null) {
+            null
+        } else {
+            "($GENERATION_ADDED > ? OR $GENERATION_MODIFIED > ?)"
+        }
+        val selectionArgs = if (lastGeneration == null) {
+            null
+        } else {
+            arrayOf(lastGeneration.toString(), lastGeneration.toString())
         }
 
-        context.contentResolver.query(uri, projection, queryArgs, null)?.use { cursor ->
+        context.contentResolver.query(uri, projection, selection, selectionArgs, "${BaseColumns._ID} ASC")?.use { cursor ->
             while (cursor.moveToNext()) {
                 val medium = cursorToMedium(cursor, volumeName) ?: continue
                 onMedium(medium)

@@ -10,6 +10,8 @@ interface MediaOperationsListener {
 
     fun localFileOperationStarted(type: String, oldPaths: List<String>, newPaths: List<String> = emptyList()) {}
 
+    fun localFileOperationFailed(type: String) {}
+
     fun localCopyMoveFinished(oldPaths: List<String>, newPaths: List<String>, isCopyOperation: Boolean) {}
 
     fun selectedPaths(paths: ArrayList<String>)

@@ -95,6 +95,7 @@ import org.fossify.gallery.interfaces.MediaOperationsListener
 import org.fossify.gallery.models.Medium
 import org.fossify.gallery.models.ThumbnailItem
 import org.fossify.gallery.models.ThumbnailSection
+import java.io.File
 
 class MediaAdapter(
     activity: BaseSimpleActivity,
@@ -479,10 +480,12 @@ class MediaAdapter(
             return
         }
 
+        var destinationPathsBeforeOperation = emptySet<String>()
         activity.tryCopyMoveFilesTo(
             fileDirItems = fileDirItems,
             isCopyOperation = isCopyOperation,
             onStart = { destinationPath ->
+                destinationPathsBeforeOperation = File(destinationPath).listFiles()?.map { it.path }?.toSet().orEmpty()
                 val oldPaths = fileDirItems.map { item -> item.path }
                 val newPaths = fileDirItems.map { item -> "$destinationPath/${item.name}" }
                 Log.d("RivuFileOp", "adapter delegated ${if (isCopyOperation) "copy" else "move"} without mutating list")
@@ -491,6 +494,9 @@ class MediaAdapter(
                     oldPaths = oldPaths,
                     newPaths = newPaths
                 )
+            },
+            onCancel = {
+                listener?.localFileOperationFailed(if (isCopyOperation) "copy" else "move")
             }
         ) {
             val destinationPath = it
@@ -498,7 +504,15 @@ class MediaAdapter(
             activity.applicationContext.rescanFolderMedia(destinationPath)
             activity.applicationContext.rescanFolderMedia(fileDirItems.first().getParentPath())
 
-            val newPaths = fileDirItems.map { "$destinationPath/${it.name}" }.toMutableList() as ArrayList<String>
+            val expectedPaths = fileDirItems.map { "$destinationPath/${it.name}" }
+            val newPaths = resolveExistingDestinationPaths(fileDirItems, destinationPath, destinationPathsBeforeOperation)
+            Log.d("RivuFileOp", "copyMove expected=$expectedPaths real=$newPaths")
+            if (newPaths.isEmpty()) {
+                Log.d("RivuFileOp", "copyMove failed to confirm destination paths")
+                listener?.localFileOperationFailed(if (isCopyOperation) "copy" else "move")
+                return@tryCopyMoveFilesTo
+            }
+
             activity.rescanPaths(newPaths) {
                 activity.fixDateTaken(newPaths, false)
             }
@@ -506,6 +520,49 @@ class MediaAdapter(
             val oldPaths = fileDirItems.map { item -> item.path }
             listener?.localCopyMoveFinished(oldPaths, newPaths, isCopyOperation)
         }
+    }
+
+    private fun resolveExistingDestinationPaths(
+        fileDirItems: ArrayList<FileDirItem>,
+        destinationPath: String,
+        destinationPathsBeforeOperation: Set<String>
+    ): ArrayList<String> {
+        val destination = File(destinationPath)
+        val destinationFiles = destination.listFiles()
+            ?.filter { it.isFile && !destinationPathsBeforeOperation.contains(it.path) }
+            .orEmpty()
+        val usedPaths = hashSetOf<String>()
+        val resolvedPaths = arrayListOf<String>()
+
+        fileDirItems.forEach { item ->
+            val expectedPath = "$destinationPath/${item.name}"
+            val expectedFile = File(expectedPath)
+            val resolvedFile = if (expectedFile.exists() && expectedFile.isFile && !destinationPathsBeforeOperation.contains(expectedFile.path)) {
+                expectedFile
+            } else {
+                val original = File(item.name)
+                val baseName = original.nameWithoutExtension
+                val extension = original.extension
+                val candidate = destinationFiles
+                    .filter { file ->
+                        val sameExtension = extension.isEmpty() || file.extension.equals(extension, ignoreCase = true)
+                        sameExtension && file.nameWithoutExtension.startsWith(baseName, ignoreCase = true) && !usedPaths.contains(file.path)
+                    }
+                    .maxByOrNull { it.lastModified() }
+
+                if (candidate == null) {
+                    Log.d("RivuFileOp", "newPath not found expected=$expectedPath")
+                }
+                candidate
+            }
+
+            if (resolvedFile != null) {
+                usedPaths.add(resolvedFile.path)
+                resolvedPaths.add(resolvedFile.path)
+            }
+        }
+
+        return resolvedPaths
     }
 
     private fun createShortcut() {

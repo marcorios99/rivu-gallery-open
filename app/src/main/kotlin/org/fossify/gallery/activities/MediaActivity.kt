@@ -633,6 +633,11 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
     private fun startLocalFileOperation(type: String, oldPaths: List<String>, newPaths: List<String> = emptyList()) {
         mIsRunningLocalFileOperation = true
         Log.d("RivuFileOp", "start type=$type oldPaths=$oldPaths newPaths=$newPaths")
+        binding.mediaGrid.postDelayed({
+            if (mIsRunningLocalFileOperation) {
+                cancelLocalFileOperation("$type timeout")
+            }
+        }, 60000L)
     }
 
     private fun cancelLocalFileOperation(type: String) {
@@ -652,26 +657,35 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
             .toSet()
 
         ensureBackgroundThread {
-            updateRoom?.invoke()
-            refreshDirectoriesFromCache(affectedParentPaths)
-            Log.d("RivuFileOp", "finish type=$type affected=$affectedParentPaths")
+            try {
+                updateRoom?.invoke()
+                refreshDirectoriesFromCache(affectedParentPaths)
+                Log.d("RivuFileOp", "finish type=$type affected=$affectedParentPaths")
+            } catch (e: Exception) {
+                Log.e("RivuFileOp", "finish failed type=$type", e)
+            } finally {
+                runOnUiThread {
+                    getMediaAdapter()?.finishActMode()
+                    mLastLocalFileOperationAt = System.currentTimeMillis()
 
-            runOnUiThread {
-                getMediaAdapter()?.finishActMode()
-                mLastLocalFileOperationAt = System.currentTimeMillis()
+                    if (newPaths.isNotEmpty()) {
+                        binding.mediaGrid.postDelayed({
+                            ensureBackgroundThread {
+                                try {
+                                    refreshDirectoriesFromCache(affectedParentPaths)
+                                    Log.d("RivuFileOp", "finish delayed refresh type=$type affected=$affectedParentPaths")
+                                } catch (e: Exception) {
+                                    Log.e("RivuFileOp", "delayed refresh failed type=$type", e)
+                                }
+                            }
+                        }, 500L)
+                    }
 
-                if (newPaths.isNotEmpty()) {
                     binding.mediaGrid.postDelayed({
-                        ensureBackgroundThread {
-                            refreshDirectoriesFromCache(affectedParentPaths)
-                            Log.d("RivuFileOp", "finish delayed refresh type=$type affected=$affectedParentPaths")
-                        }
-                    }, 500L)
+                        mIsRunningLocalFileOperation = false
+                        Log.d("RivuFileOp", "released local operation flag type=$type")
+                    }, 1000L)
                 }
-
-                binding.mediaGrid.postDelayed({
-                    mIsRunningLocalFileOperation = false
-                }, 1000L)
             }
         }
     }
@@ -1314,6 +1328,8 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
                     if (regularDeletedPaths.isNotEmpty()) {
                         mediaDB.deleteMediumPaths(regularDeletedPaths)
                     }
+                } else {
+                    Log.d("RivuFileOp", "move_to_recycle_bin room updated by movePathsInRecycleBin paths=$deletedPaths")
                 }
             }
 
@@ -1327,6 +1343,10 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
 
     override fun localFileOperationStarted(type: String, oldPaths: List<String>, newPaths: List<String>) {
         startLocalFileOperation(type, oldPaths, newPaths)
+    }
+
+    override fun localFileOperationFailed(type: String) {
+        cancelLocalFileOperation(type)
     }
 
     override fun localCopyMoveFinished(oldPaths: List<String>, newPaths: List<String>, isCopyOperation: Boolean) {

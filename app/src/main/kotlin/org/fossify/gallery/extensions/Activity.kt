@@ -275,6 +275,7 @@ fun BaseSimpleActivity.tryCopyMoveFilesTo(
     fileDirItems: ArrayList<FileDirItem>,
     isCopyOperation: Boolean,
     onStart: ((destinationPath: String) -> Unit)? = null,
+    onCancel: (() -> Unit)? = null,
     callback: (destinationPath: String) -> Unit
 ) {
     if (fileDirItems.isEmpty()) {
@@ -289,6 +290,8 @@ fun BaseSimpleActivity.tryCopyMoveFilesTo(
             if (it) {
                 onStart?.invoke(destination)
                 copyMoveFilesTo(fileDirItems, source.trimEnd('/'), destination, isCopyOperation, true, config.shouldShowHidden, callback)
+            } else {
+                onCancel?.invoke()
             }
         }
     }

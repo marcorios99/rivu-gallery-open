@@ -507,8 +507,11 @@ class MediaAdapter(
             val expectedPaths = fileDirItems.map { "$destinationPath/${it.name}" }
             val newPaths = resolveExistingDestinationPaths(fileDirItems, destinationPath, destinationPathsBeforeOperation)
             Log.d("RivuFileOp", "copyMove expected=$expectedPaths real=$newPaths")
-            if (newPaths.isEmpty()) {
-                Log.d("RivuFileOp", "copyMove failed to confirm destination paths")
+            if (newPaths.size != fileDirItems.size) {
+                Log.e(
+                    "RivuFileOp",
+                    "copyMove confirmed partial destination paths expectedCount=${fileDirItems.size} realCount=${newPaths.size} expected=$expectedPaths real=$newPaths"
+                )
                 listener?.localFileOperationFailed(if (isCopyOperation) "copy" else "move")
                 return@tryCopyMoveFilesTo
             }
@@ -518,6 +521,9 @@ class MediaAdapter(
             }
 
             val oldPaths = fileDirItems.map { item -> item.path }
+            oldPaths.zip(newPaths).forEach { (old, new) ->
+                Log.d("RivuFileOp", "copyMove mapping old=$old new=$new exists=${File(new).exists()}")
+            }
             listener?.localCopyMoveFinished(oldPaths, newPaths, isCopyOperation)
         }
     }
@@ -543,12 +549,17 @@ class MediaAdapter(
                 val original = File(item.name)
                 val baseName = original.nameWithoutExtension
                 val extension = original.extension
-                val candidate = destinationFiles
-                    .filter { file ->
-                        val sameExtension = extension.isEmpty() || file.extension.equals(extension, ignoreCase = true)
-                        sameExtension && file.nameWithoutExtension.startsWith(baseName, ignoreCase = true) && !usedPaths.contains(file.path)
-                    }
-                    .maxByOrNull { it.lastModified() }
+                val candidates = destinationFiles.filter { file ->
+                    val sameExtension = extension.isEmpty() || file.extension.equals(extension, ignoreCase = true)
+                    sameExtension && file.nameWithoutExtension.startsWith(baseName, ignoreCase = true) && !usedPaths.contains(file.path)
+                }
+                if (candidates.size > 1) {
+                    Log.d(
+                        "RivuFileOp",
+                        "copyMove candidates expected=$expectedPath candidates=${candidates.map { "${it.path}:${it.lastModified()}" }}"
+                    )
+                }
+                val candidate = candidates.maxByOrNull { it.lastModified() }
 
                 if (candidate == null) {
                     Log.d("RivuFileOp", "newPath not found expected=$expectedPath")

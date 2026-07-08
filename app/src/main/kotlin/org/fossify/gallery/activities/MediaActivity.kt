@@ -121,7 +121,7 @@ import java.io.IOException
 class MediaActivity : SimpleActivity(), MediaOperationsListener {
     override var isSearchBarEnabled = true
     
-    private val LAST_MEDIA_CHECK_PERIOD = 3000L
+    private val LAST_MEDIA_CHECK_PERIOD = 500L
 
     private var mPath = ""
     private var mIsGetImageIntent = false

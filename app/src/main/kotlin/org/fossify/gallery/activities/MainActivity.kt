@@ -481,10 +481,12 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         }
 
         binding.mainMenu.requireToolbar().menu.apply {
-            findItem(R.id.temporarily_show_hidden)?.isVisible = false
-            findItem(R.id.stop_showing_hidden)?.isVisible = false
-            findItem(R.id.temporarily_show_excluded)?.isVisible = false
-            findItem(R.id.stop_showing_excluded)?.isVisible = false
+            findItem(R.id.temporarily_show_hidden).isVisible = !config.shouldShowHidden
+            findItem(R.id.stop_showing_hidden).isVisible =
+                (!isRPlus() || isExternalStorageManager()) && config.temporarilyShowHidden
+
+            findItem(R.id.temporarily_show_excluded).isVisible = !config.temporarilyShowExcluded
+            findItem(R.id.stop_showing_excluded).isVisible = config.temporarilyShowExcluded
         }
     }
 
@@ -1940,8 +1942,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
 
         mIsSyncingMediaStore = true
         ensureBackgroundThread {
-            val affectedParentPath = changedPath.getParentPath().takeIf { it.isNotBlank() }
-            val result = MediaStoreSyncRepository(applicationContext).syncIncrementally(affectedParentPath)
+            val result = MediaStoreSyncRepository(applicationContext).syncIncrementally()
             runOnUiThread {
                 mIsSyncingMediaStore = false
                 if (isDestroyed || isFinishing) {

@@ -27,25 +27,21 @@
         android:id="@+id/temporarily_show_hidden"
         android:showAsAction="never"
         android:title="@string/temporarily_show_hidden"
-        android:visible="false"
         app:showAsAction="never" />
     <item
         android:id="@+id/stop_showing_hidden"
         android:showAsAction="never"
         android:title="@string/stop_showing_hidden"
-        android:visible="false"
         app:showAsAction="never" />
     <item
         android:id="@+id/temporarily_show_excluded"
         android:showAsAction="never"
         android:title="@string/temporarily_show_excluded"
-        android:visible="false"
         app:showAsAction="never" />
     <item
         android:id="@+id/stop_showing_excluded"
         android:showAsAction="never"
         android:title="@string/stop_showing_excluded"
-        android:visible="false"
         app:showAsAction="never" />
     <item
         android:id="@+id/set_as_default_folder"

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.Handler
+import android.util.Log
 import android.view.ViewGroup
 import android.widget.RelativeLayout
 import androidx.lifecycle.Lifecycle
@@ -34,7 +35,6 @@ import org.fossify.commons.extensions.beVisible
 import org.fossify.commons.extensions.beVisibleIf
 import org.fossify.commons.extensions.deleteFiles
 import org.fossify.commons.extensions.getDoesFilePathExist
-import org.fossify.commons.extensions.getFilenameFromPath
 import org.fossify.commons.extensions.getIsPathDirectory
 import org.fossify.commons.extensions.getParentPath
 import org.fossify.commons.extensions.getProperBackgroundColor
@@ -83,7 +83,6 @@ import org.fossify.gallery.extensions.emptyTheRecycleBin
 import org.fossify.gallery.extensions.favoritesDB
 import org.fossify.gallery.extensions.getCachedMedia
 import org.fossify.gallery.extensions.getHumanizedFilename
-import org.fossify.gallery.extensions.isDownloadsFolder
 import org.fossify.gallery.extensions.launchAbout
 import org.fossify.gallery.extensions.launchCamera
 import org.fossify.gallery.extensions.launchSettings
@@ -96,7 +95,6 @@ import org.fossify.gallery.extensions.refreshDirectoriesFromCache
 import org.fossify.gallery.extensions.restoreRecycleBinPaths
 import org.fossify.gallery.extensions.showRecycleBinEmptyingDialog
 import org.fossify.gallery.extensions.showRestoreConfirmationDialog
-import org.fossify.gallery.extensions.tryDeleteFileDirItem
 import org.fossify.gallery.extensions.updateWidgets
 import org.fossify.gallery.helpers.DIRECTORY
 import org.fossify.gallery.helpers.GET_ANY_INTENT
@@ -734,19 +732,6 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
         }
     }
 
-    private fun deleteDirectoryIfEmpty() {
-        if (config.deleteEmptyFolders) {
-            val fileDirItem = FileDirItem(mPath, mPath.getFilenameFromPath(), true)
-            if (!fileDirItem.isDownloadsFolder() && fileDirItem.isDirectory) {
-                ensureBackgroundThread {
-                    if (fileDirItem.getProperFileCount(this, true) == 0) {
-                        tryDeleteFileDirItem(fileDirItem, true, true)
-                    }
-                }
-            }
-        }
-    }
-
     private fun setupBottomNavigationInsets() {
         val bottomNavRoot = binding.galleryBottomNav.root
         val initialBottomMargin = (bottomNavRoot.layoutParams as ViewGroup.MarginLayoutParams).bottomMargin
@@ -899,36 +884,13 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
     }
 
     private fun isDirEmpty(): Boolean {
-        return if (mMedia.isEmpty() && config.filterMedia > 0) {
-            if (mPath == FAVORITES) {
-                ensureBackgroundThread {
-                    directoryDB.deleteDirPath(FAVORITES)
-                }
-
-                false
-            } else if (mPath != RECYCLE_BIN) {
-                deleteDirectoryIfEmpty()
-                deleteDBDirectory()
-                finish()
-                true
-            } else {
-                binding.mediaEmptyTextPlaceholder.setText(org.fossify.commons.R.string.no_items_found)
-                binding.mediaEmptyTextPlaceholder.beVisible()
-                binding.mediaEmptyTextPlaceholder2.beGone()
-                true
-            }
-        } else {
-            false
+        Log.d("RivuDelete", "isDirEmpty called size=${mMedia.size} path=$mPath no auto finish")
+        if (mMedia.isEmpty() && config.filterMedia > 0) {
+            showEmptyAlbumState()
+            return true
         }
-    }
 
-    private fun deleteDBDirectory() {
-        ensureBackgroundThread {
-            try {
-                directoryDB.deleteDirPath(mPath)
-            } catch (ignored: Exception) {
-            }
-        }
+        return false
     }
 
     private fun createNewFolder() {
@@ -1256,10 +1218,16 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
     private fun deleteFilteredFiles(filtered: ArrayList<FileDirItem>, movedToRecycleBin: Boolean) {
         val deletedPaths = filtered.map { it.path }
         val deletedPathSet = deletedPaths.toHashSet()
+        val remainingMediaCount = mMedia.count { it is Medium && !deletedPathSet.contains(it.path) }
         val affectedParentPaths = deletedPaths
             .map { it.getParentPath() }
             .filter { it.isNotBlank() && it != RECYCLE_BIN }
             .toSet()
+
+        Log.d(
+            "RivuDelete",
+            "deleteFilteredFiles count=${deletedPaths.size} movedToRecycleBin=$movedToRecycleBin paths=$deletedPaths affected=$affectedParentPaths"
+        )
 
         deleteFiles(filtered) {
             if (!it) {
@@ -1267,8 +1235,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
                 return@deleteFiles
             }
 
-            mMedia.removeAll { deletedPathSet.contains((it as? Medium)?.path) }
-            getMediaAdapter()?.updateMedia(mMedia.clone() as ArrayList<ThumbnailItem>)
+            getMediaAdapter()?.finishActMode()
 
             ensureBackgroundThread {
                 if (!movedToRecycleBin) {
@@ -1282,9 +1249,10 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
                 }
 
                 refreshDirectoriesFromCache(affectedParentPaths)
+                Log.d("RivuDelete", "refreshDirectoriesFromCache completed paths=$affectedParentPaths")
             }
 
-            if (mMedia.none { it is Medium }) {
+            if (remainingMediaCount == 0) {
                 mMedia.clear()
                 getMediaAdapter()?.updateMedia(arrayListOf<ThumbnailItem>())
                 showEmptyAlbumState()

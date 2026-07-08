@@ -75,6 +75,7 @@ import org.fossify.gallery.dialogs.ChangeSortingDialog
 import org.fossify.gallery.dialogs.ChangeViewTypeDialog
 import org.fossify.gallery.dialogs.FilterMediaDialog
 import org.fossify.gallery.dialogs.GrantAllFilesDialog
+import org.fossify.gallery.extensions.addPathToDB
 import org.fossify.gallery.extensions.config
 import org.fossify.gallery.extensions.deleteDBPath
 import org.fossify.gallery.extensions.directoryDB
@@ -95,6 +96,7 @@ import org.fossify.gallery.extensions.refreshDirectoriesFromCache
 import org.fossify.gallery.extensions.restoreRecycleBinPaths
 import org.fossify.gallery.extensions.showRecycleBinEmptyingDialog
 import org.fossify.gallery.extensions.showRestoreConfirmationDialog
+import org.fossify.gallery.extensions.updateDBMediaPath
 import org.fossify.gallery.extensions.updateWidgets
 import org.fossify.gallery.helpers.DIRECTORY
 import org.fossify.gallery.helpers.GET_ANY_INTENT
@@ -147,6 +149,8 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
     private var mIsObservingMedia = false
     private var mObservedRoomMedia = ArrayList<Medium>()
     private var mZoomListener: MyRecyclerView.MyZoomListener? = null
+    private var mIsRunningLocalFileOperation = false
+    private var mLastLocalFileOperationAt = 0L
 
     private var mStoredAnimateGifs = true
     private var mStoredCropThumbnails = true
@@ -320,6 +324,12 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
 
     override fun onMediaStoreChanged(changedPath: String?) {
         if (isDestroyed || isFinishing) {
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        if (mIsRunningLocalFileOperation || now - mLastLocalFileOperationAt < 1500L) {
+            Log.d("RivuFileOp", "observer ignored path=$changedPath running=$mIsRunningLocalFileOperation")
             return
         }
 
@@ -586,6 +596,12 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
     }
 
     private fun rebuildMediaCache() {
+        if (mIsRunningLocalFileOperation) {
+            Log.d("RivuFileOp", "rebuildMediaCache ignored during local file operation")
+            binding.mediaRefreshLayout.isRefreshing = false
+            return
+        }
+
         // Controlled rebuild entrypoint used by pull-to-refresh and exceptional recovery paths.
         binding.mediaRefreshLayout.isRefreshing = true
         if (isRPlus()) {
@@ -613,6 +629,52 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
     }
 
     private fun getMediaAdapter() = binding.mediaGrid.adapter as? MediaAdapter
+
+    private fun startLocalFileOperation(type: String, oldPaths: List<String>, newPaths: List<String> = emptyList()) {
+        mIsRunningLocalFileOperation = true
+        Log.d("RivuFileOp", "start type=$type oldPaths=$oldPaths newPaths=$newPaths")
+    }
+
+    private fun cancelLocalFileOperation(type: String) {
+        mLastLocalFileOperationAt = System.currentTimeMillis()
+        mIsRunningLocalFileOperation = false
+        Log.d("RivuFileOp", "cancel type=$type")
+    }
+
+    private fun finishLocalFileOperation(
+        type: String,
+        oldPaths: List<String>,
+        newPaths: List<String> = emptyList(),
+        updateRoom: (() -> Unit)? = null
+    ) {
+        val affectedParentPaths = (oldPaths.map { it.getParentPath() } + newPaths.map { it.getParentPath() })
+            .filter { it.isNotBlank() && it != RECYCLE_BIN }
+            .toSet()
+
+        ensureBackgroundThread {
+            updateRoom?.invoke()
+            refreshDirectoriesFromCache(affectedParentPaths)
+            Log.d("RivuFileOp", "finish type=$type affected=$affectedParentPaths")
+
+            runOnUiThread {
+                getMediaAdapter()?.finishActMode()
+                mLastLocalFileOperationAt = System.currentTimeMillis()
+
+                if (newPaths.isNotEmpty()) {
+                    binding.mediaGrid.postDelayed({
+                        ensureBackgroundThread {
+                            refreshDirectoriesFromCache(affectedParentPaths)
+                            Log.d("RivuFileOp", "finish delayed refresh type=$type affected=$affectedParentPaths")
+                        }
+                    }, 500L)
+                }
+
+                binding.mediaGrid.postDelayed({
+                    mIsRunningLocalFileOperation = false
+                }, 1000L)
+            }
+        }
+    }
 
     private fun setupAdapter() {
         if (!mShowAll && isDirEmpty()) {
@@ -694,12 +756,13 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
 
     private fun restoreAllFiles() {
         val paths = mMedia.filter { it is Medium }.map { (it as Medium).path } as ArrayList<String>
+        val restoredPaths = paths.map { it.removePrefix(recycleBinPath) }
         showRestoreConfirmationDialog(paths.size) {
+            startLocalFileOperation("restore", paths, restoredPaths)
             restoreRecycleBinPaths(paths) {
-                ensureBackgroundThread {
+                finishLocalFileOperation("restore", paths, restoredPaths) {
                     directoryDB.deleteDirPath(RECYCLE_BIN)
                 }
-                finish()
             }
         }
     }
@@ -1181,11 +1244,14 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
             return
         }
 
+        val deletedPaths = filtered.map { it.path }
+
         if (
             config.useRecycleBin
             && !skipRecycleBin
             && !filtered.first().path.startsWith(recycleBinPath)
         ) {
+            startLocalFileOperation("move_to_recycle_bin", deletedPaths)
             val movingItems = resources.getQuantityString(
                 org.fossify.commons.R.plurals.moving_items_into_bin,
                 filtered.size,
@@ -1197,10 +1263,12 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
                 if (it) {
                     deleteFilteredFiles(filtered, movedToRecycleBin = true)
                 } else {
+                    cancelLocalFileOperation("move_to_recycle_bin")
                     toast(org.fossify.commons.R.string.unknown_error_occurred)
                 }
             }
         } else {
+            startLocalFileOperation("delete", deletedPaths)
             val deletingItems = resources.getQuantityString(
                 org.fossify.commons.R.plurals.deleting_items,
                 filtered.size,
@@ -1219,25 +1287,25 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
         val deletedPaths = filtered.map { it.path }
         val deletedPathSet = deletedPaths.toHashSet()
         val remainingMediaCount = mMedia.count { it is Medium && !deletedPathSet.contains(it.path) }
-        val affectedParentPaths = deletedPaths
-            .map { it.getParentPath() }
-            .filter { it.isNotBlank() && it != RECYCLE_BIN }
-            .toSet()
 
         Log.d(
             "RivuDelete",
-            "deleteFilteredFiles count=${deletedPaths.size} movedToRecycleBin=$movedToRecycleBin paths=$deletedPaths affected=$affectedParentPaths"
+            "deleteFilteredFiles count=${deletedPaths.size} movedToRecycleBin=$movedToRecycleBin paths=$deletedPaths"
         )
 
         deleteFiles(filtered) {
             if (!it) {
+                cancelLocalFileOperation(if (movedToRecycleBin) "move_to_recycle_bin" else "delete")
                 toast(org.fossify.commons.R.string.unknown_error_occurred)
                 return@deleteFiles
             }
 
             getMediaAdapter()?.finishActMode()
 
-            ensureBackgroundThread {
+            finishLocalFileOperation(
+                type = if (movedToRecycleBin) "move_to_recycle_bin" else "delete",
+                oldPaths = deletedPaths
+            ) {
                 if (!movedToRecycleBin) {
                     val recycleBinDeletedPaths = deletedPaths.filter { it.startsWith(recycleBinPath) }
                     val regularDeletedPaths = deletedPaths.filterNot { it.startsWith(recycleBinPath) }
@@ -1247,15 +1315,32 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
                         mediaDB.deleteMediumPaths(regularDeletedPaths)
                     }
                 }
-
-                refreshDirectoriesFromCache(affectedParentPaths)
-                Log.d("RivuDelete", "refreshDirectoriesFromCache completed paths=$affectedParentPaths")
             }
 
             if (remainingMediaCount == 0) {
                 mMedia.clear()
                 getMediaAdapter()?.updateMedia(arrayListOf<ThumbnailItem>())
                 showEmptyAlbumState()
+            }
+        }
+    }
+
+    override fun localFileOperationStarted(type: String, oldPaths: List<String>, newPaths: List<String>) {
+        startLocalFileOperation(type, oldPaths, newPaths)
+    }
+
+    override fun localCopyMoveFinished(oldPaths: List<String>, newPaths: List<String>, isCopyOperation: Boolean) {
+        finishLocalFileOperation(
+            type = if (isCopyOperation) "copy" else "move",
+            oldPaths = if (isCopyOperation) emptyList() else oldPaths,
+            newPaths = newPaths
+        ) {
+            if (isCopyOperation) {
+                newPaths.forEach { addPathToDB(it) }
+            } else {
+                oldPaths.zip(newPaths).forEach { (oldPath, newPath) ->
+                    updateDBMediaPath(oldPath, newPath)
+                }
             }
         }
     }

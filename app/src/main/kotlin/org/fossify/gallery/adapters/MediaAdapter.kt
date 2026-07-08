@@ -4,6 +4,7 @@ import android.content.Intent
 import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
 import android.graphics.drawable.Icon
+import android.util.Log
 import android.view.Menu
 import android.view.View
 import android.view.ViewGroup
@@ -79,7 +80,6 @@ import org.fossify.gallery.extensions.toggleFileVisibility
 import org.fossify.gallery.extensions.tryCopyMoveFilesTo
 import org.fossify.gallery.extensions.updateDBMediaPath
 import org.fossify.gallery.extensions.updateFavorite
-import org.fossify.gallery.extensions.updateFavoritePaths
 import org.fossify.gallery.helpers.PATH
 import org.fossify.gallery.helpers.RECYCLE_BIN
 import org.fossify.gallery.helpers.ROUNDED_CORNERS_BIG
@@ -479,7 +479,20 @@ class MediaAdapter(
             return
         }
 
-        activity.tryCopyMoveFilesTo(fileDirItems, isCopyOperation) {
+        activity.tryCopyMoveFilesTo(
+            fileDirItems = fileDirItems,
+            isCopyOperation = isCopyOperation,
+            onStart = { destinationPath ->
+                val oldPaths = fileDirItems.map { item -> item.path }
+                val newPaths = fileDirItems.map { item -> "$destinationPath/${item.name}" }
+                Log.d("RivuFileOp", "adapter delegated ${if (isCopyOperation) "copy" else "move"} without mutating list")
+                listener?.localFileOperationStarted(
+                    type = if (isCopyOperation) "copy" else "move",
+                    oldPaths = oldPaths,
+                    newPaths = newPaths
+                )
+            }
+        ) {
             val destinationPath = it
             config.tempFolderPath = ""
             activity.applicationContext.rescanFolderMedia(destinationPath)
@@ -490,10 +503,8 @@ class MediaAdapter(
                 activity.fixDateTaken(newPaths, false)
             }
 
-            if (!isCopyOperation) {
-                listener?.refreshItems()
-                activity.updateFavoritePaths(fileDirItems, destinationPath)
-            }
+            val oldPaths = fileDirItems.map { item -> item.path }
+            listener?.localCopyMoveFinished(oldPaths, newPaths, isCopyOperation)
         }
     }
 
@@ -603,19 +614,13 @@ class MediaAdapter(
                 }
 
                 val fileDirItems = ArrayList<FileDirItem>(selectedKeys.size)
-                val removeMedia = ArrayList<Medium>(selectedKeys.size)
-                val positions = getSelectedItemPositions()
-
                 selectedItems.forEach { medium ->
                     fileDirItems.add(medium.toFileDirItem())
-                    removeMedia.add(medium)
                 }
 
-                media.removeAll(removeMedia)
+                Log.d("RivuFileOp", "adapter delegated delete without mutating list")
                 listener?.tryDeleteFiles(fileDirItems, skipRecycleBin)
-                listener?.updateMediaGridDecoration(media)
-                removeSelectedItems(positions)
-                currentMediaHash = media.hashCode()
+                finishActMode()
             }
         }
     }

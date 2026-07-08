@@ -8,6 +8,10 @@ interface MediaOperationsListener {
 
     fun tryDeleteFiles(fileDirItems: ArrayList<FileDirItem>, skipRecycleBin: Boolean)
 
+    fun localFileOperationStarted(type: String, oldPaths: List<String>, newPaths: List<String> = emptyList()) {}
+
+    fun localCopyMoveFinished(oldPaths: List<String>, newPaths: List<String>, isCopyOperation: Boolean) {}
+
     fun selectedPaths(paths: ArrayList<String>)
 
     fun updateMediaGridDecoration(media: ArrayList<ThumbnailItem>)

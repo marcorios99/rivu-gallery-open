@@ -7,6 +7,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.view.ViewGroup
 import android.widget.RelativeLayout
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.core.net.toUri
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -16,6 +19,12 @@ import com.bumptech.glide.Glide
 import com.bumptech.glide.request.RequestOptions
 import com.bumptech.glide.request.target.SimpleTarget
 import com.bumptech.glide.request.transition.Transition
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.fossify.commons.dialogs.CreateNewFolderDialog
 import org.fossify.commons.dialogs.RadioGroupDialog
 import org.fossify.commons.extensions.appLockManager
@@ -95,6 +104,7 @@ import org.fossify.gallery.helpers.GridSpacingItemDecoration
 import org.fossify.gallery.helpers.IS_IN_RECYCLE_BIN
 import org.fossify.gallery.helpers.MAX_COLUMN_COUNT
 import org.fossify.gallery.helpers.MediaFetcher
+import org.fossify.gallery.helpers.MediaStoreSyncRepository
 import org.fossify.gallery.helpers.NAV_MEDIA_TYPE
 import org.fossify.gallery.helpers.PATH
 import org.fossify.gallery.helpers.PICKED_PATHS
@@ -133,6 +143,9 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
     private var mLastSearchedText = ""
     private var mTempShowHiddenHandler = Handler()
     private var mCurrAsyncTask: GetMediaAsynctask? = null
+    private var mMediaObserverJob: Job? = null
+    private var mIsObservingMedia = false
+    private var mObservedRoomMedia = ArrayList<Medium>()
     private var mZoomListener: MyRecyclerView.MyZoomListener? = null
 
     private var mStoredAnimateGifs = true
@@ -163,7 +176,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
             mAllowPickingMultiple = getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false)
         }
 
-        binding.mediaRefreshLayout.setOnRefreshListener { getMedia() }
+        binding.mediaRefreshLayout.setOnRefreshListener { rebuildMediaCache() }
         try {
             mPath = intent.getStringExtra(DIRECTORY) ?: ""
         } catch (e: Exception) {
@@ -326,8 +339,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
         }
 
         if (shouldRefresh) {
-            mLoadedInitialPhotos = true
-            getMedia()
+            rebuildMediaCache()
         }
     }
 
@@ -511,8 +523,92 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
                 mShowLoadingIndicator = false
             }
 
-            getMedia()
+            observeMedia()
+            rebuildMediaCache()
             setupLayoutManager()
+        }
+    }
+
+    // Main flow: MediaStore -> SyncRepository -> Room -> this observer -> adapter.
+    private fun observeMedia() {
+        if (mIsObservingMedia) {
+            return
+        }
+
+        mIsObservingMedia = true
+        mMediaObserverJob?.cancel()
+        mMediaObserverJob = lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                getObservedMediaFlow().collectLatest { roomMedia ->
+                    mObservedRoomMedia = ArrayList(roomMedia)
+                    val groupedMedia = withContext(Dispatchers.Default) {
+                        buildDisplayedMedia(ArrayList(roomMedia))
+                    }
+                    gotMedia(groupedMedia, true)
+                }
+            }
+        }
+    }
+
+    private fun getObservedMediaFlow(): Flow<List<Medium>> {
+        return when {
+            mPath == FAVORITES -> mediaDB.getFavoritesFlow()
+            mPath == RECYCLE_BIN -> mediaDB.getDeletedMediaFlow()
+            mShowAll && mNavMediaType == TYPE_VIDEOS -> mediaDB.getMediaByTypeFlow(TYPE_VIDEOS)
+            mShowAll -> mediaDB.getAllMediaFlow()
+            else -> mediaDB.getMediaFromPathFlow(mPath)
+        }
+    }
+
+    private fun buildDisplayedMedia(sourceMedia: ArrayList<Medium>): ArrayList<ThumbnailItem> {
+        val pathToUse = if (mShowAll) SHOW_ALL else mPath
+        val filteredMedia = sourceMedia.filterTo(ArrayList()) { medium ->
+            if (mPath == RECYCLE_BIN) {
+                return@filterTo true
+            }
+
+            val matchesPath = when {
+                mPath == FAVORITES -> medium.isFavorite
+                mShowAll && mNavMediaType == TYPE_VIDEOS -> medium.type == TYPE_VIDEOS
+                mShowAll -> true
+                else -> medium.parentPath.equals(mPath, ignoreCase = true)
+            }
+
+            matchesPath && (config.filterMedia and medium.type) != 0
+        }
+
+        MediaFetcher(applicationContext).sortMedia(filteredMedia, config.getFolderSorting(pathToUse))
+        return if (config.getFolderSorting(pathToUse) and SORT_BY_RANDOM != 0) {
+            filteredMedia as ArrayList<ThumbnailItem>
+        } else {
+            MediaFetcher(applicationContext).groupMedia(filteredMedia, pathToUse)
+        }
+    }
+
+    private fun rebuildMediaCache() {
+        // Controlled rebuild entrypoint used by pull-to-refresh and exceptional recovery paths.
+        binding.mediaRefreshLayout.isRefreshing = true
+        if (isRPlus()) {
+            ensureBackgroundThread {
+                val result = MediaStoreSyncRepository(applicationContext).syncIncrementally()
+                runOnUiThread {
+                    binding.mediaRefreshLayout.isRefreshing = false
+                    if (!result.success) {
+                        getMedia()
+                    }
+                }
+            }
+        } else {
+            getMedia()
+        }
+    }
+
+    private fun rerenderObservedMedia() {
+        lifecycleScope.launch {
+            val groupedMedia = withContext(Dispatchers.Default) {
+                buildDisplayedMedia(ArrayList(mObservedRoomMedia))
+            }
+            gotMedia(groupedMedia, true)
         }
     }
 
@@ -568,18 +664,15 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
 
     private fun showSortingDialog() {
         ChangeSortingDialog(this, false, true, mPath) {
-            mLoadedInitialPhotos = false
             binding.mediaGrid.adapter = null
-            getMedia()
+            rerenderObservedMedia()
         }
     }
 
     private fun showFilterMediaDialog() {
         FilterMediaDialog(this) {
-            mLoadedInitialPhotos = false
-            binding.mediaRefreshLayout.isRefreshing = true
             binding.mediaGrid.adapter = null
-            getMedia()
+            rerenderObservedMedia()
         }
     }
 
@@ -634,9 +727,8 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
 
     private fun showGroupByDialog() {
         ChangeGroupingDialog(this, mPath) {
-            mLoadedInitialPhotos = false
             binding.mediaGrid.adapter = null
-            getMedia()
+            rerenderObservedMedia()
         }
     }
 
@@ -744,6 +836,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
             return
         }
 
+        // Legacy/full rebuild path kept as fallback when Room sync cannot satisfy the refresh.
         mIsGettingMedia = true
         if (mLoadedInitialPhotos) {
             startAsyncTask()
@@ -857,9 +950,8 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
     }
 
     private fun toggleTemporarilyShowHidden(show: Boolean) {
-        mLoadedInitialPhotos = false
         config.temporarilyShowHidden = show
-        getMedia()
+        rerenderObservedMedia()
         refreshMenuItems()
     }
 
@@ -1186,7 +1278,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
     }
 
     override fun refreshItems() {
-        getMedia()
+        rebuildMediaCache()
     }
 
     override fun selectedPaths(paths: ArrayList<String>) {

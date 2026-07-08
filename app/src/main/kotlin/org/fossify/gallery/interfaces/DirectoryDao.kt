@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
 import org.fossify.gallery.helpers.RECYCLE_BIN
 import org.fossify.gallery.models.Directory
 
@@ -11,6 +12,9 @@ import org.fossify.gallery.models.Directory
 interface DirectoryDao {
     @Query("SELECT path, thumbnail, filename, media_count, last_modified, date_taken, size, location, media_types, sort_value FROM directories")
     fun getAll(): List<Directory>
+
+    @Query("SELECT path, thumbnail, filename, media_count, last_modified, date_taken, size, location, media_types, sort_value FROM directories")
+    fun getAllFlow(): Flow<List<Directory>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insert(directory: Directory)

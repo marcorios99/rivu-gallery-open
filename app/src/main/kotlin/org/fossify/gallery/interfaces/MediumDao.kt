@@ -1,6 +1,7 @@
 package org.fossify.gallery.interfaces
 
 import androidx.room.*
+import kotlinx.coroutines.flow.Flow
 import org.fossify.gallery.models.Medium
 
 @Dao
@@ -8,14 +9,29 @@ interface MediumDao {
     @Query("SELECT * FROM media WHERE deleted_ts = 0 AND parent_path = :path COLLATE NOCASE")
     fun getMediaFromPath(path: String): List<Medium>
 
+    @Query("SELECT * FROM media WHERE deleted_ts = 0 AND parent_path = :path COLLATE NOCASE")
+    fun getMediaFromPathFlow(path: String): Flow<List<Medium>>
+
     @Query("SELECT * FROM media WHERE deleted_ts = 0 AND is_favorite = 1")
     fun getFavorites(): List<Medium>
+
+    @Query("SELECT * FROM media WHERE deleted_ts = 0 AND is_favorite = 1")
+    fun getFavoritesFlow(): Flow<List<Medium>>
+
+    @Query("SELECT * FROM media WHERE deleted_ts = 0")
+    fun getAllMediaFlow(): Flow<List<Medium>>
+
+    @Query("SELECT * FROM media WHERE deleted_ts = 0 AND type = :type")
+    fun getMediaByTypeFlow(type: Int): Flow<List<Medium>>
 
     @Query("SELECT COUNT(filename) FROM media WHERE deleted_ts = 0 AND is_favorite = 1")
     fun getFavoritesCount(): Long
 
     @Query("SELECT * FROM media WHERE deleted_ts != 0")
     fun getDeletedMedia(): List<Medium>
+
+    @Query("SELECT * FROM media WHERE deleted_ts != 0")
+    fun getDeletedMediaFlow(): Flow<List<Medium>>
 
     @Query("SELECT COUNT(filename) FROM media WHERE deleted_ts != 0")
     fun getDeletedMediaCount(): Long

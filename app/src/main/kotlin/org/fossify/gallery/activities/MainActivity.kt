@@ -14,7 +14,15 @@ import android.widget.RelativeLayout
 import android.widget.Toast
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.RecyclerView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.fossify.commons.dialogs.CreateNewFolderDialog
 import org.fossify.commons.dialogs.FilePickerDialog
 import org.fossify.commons.dialogs.RadioGroupDialog
@@ -193,6 +201,8 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
     private var mEmptyDirectoryRetryHandler = Handler()
     private val mPendingEmptyDirectories = ConcurrentHashMap<String, Long>()
     private var mPendingMediaStorePath: String? = null
+    private var mDirectoriesObserverJob: Job? = null
+    private var mIsObservingDirectories = false
     private var mZoomListener: MyRecyclerView.MyZoomListener? = null
     private var mLastMediaFetcher: MediaFetcher? = null
     private var mDirs = ArrayList<Directory>()
@@ -243,7 +253,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             padBottomImeAndSystem = listOf(binding.directoriesGrid)
         )
 
-        binding.directoriesRefreshLayout.setOnRefreshListener { getDirectories() }
+        binding.directoriesRefreshLayout.setOnRefreshListener { rebuildMediaCache() }
         storeStateVariables()
         checkWhatsNewDialog()
 
@@ -623,6 +633,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             if (config.showAll) {
                 showAllMedia()
             } else {
+                observeDirectories()
                 syncMediaStoreAndLoadDirectories()
             }
 
@@ -635,6 +646,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             return
         }
 
+        // Legacy/full rebuild path kept for manual refreshes and non-R+ fallbacks.
         mShouldStopFetching = true
         mIsGettingDirs = true
         val getImages = mIsPickImageIntent || mIsGetImageContentIntent
@@ -642,6 +654,65 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
 
         getCachedDirectories(getVideos && !getImages, getImages && !getVideos) {
             gotDirectories(addTempFolderIfNeeded(it))
+        }
+    }
+
+    // Main flow: MediaStore -> SyncRepository -> Room -> this observer -> adapter.
+    private fun observeDirectories() {
+        if (mIsObservingDirectories) {
+            return
+        }
+
+        mIsObservingDirectories = true
+        mDirectoriesObserverJob?.cancel()
+        mDirectoriesObserverJob = lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                directoryDB.getAllFlow().collectLatest { roomDirectories ->
+                    val renderedDirs = withContext(Dispatchers.Default) {
+                        buildDisplayedDirectories(ArrayList(roomDirectories))
+                    }
+
+                    mLoadedInitialPhotos = true
+                    mDirs = renderedDirs.clone() as ArrayList<Directory>
+
+                    checkInvalidDirectoriesOnBackground(renderedDirs)
+
+                    runOnUiThread {
+                        binding.directoriesRefreshLayout.isRefreshing = false
+                        checkPlaceholderVisibility(renderedDirs)
+                        setupAdapter(renderedDirs.clone() as ArrayList<Directory>)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun buildDisplayedDirectories(sourceDirs: ArrayList<Directory>): ArrayList<Directory> {
+        val dirs = addTempFolderIfNeeded(sourceDirs)
+        dirs.removeAll { it.areFavorites() }
+        addMissingManagedFolders(dirs)
+        val sortedDirs = getSortedDirectories(dirs)
+        rememberVisibleFoldersAsManaged(sortedDirs)
+        return sortedDirs
+    }
+
+    private fun checkInvalidDirectoriesOnBackground(dirs: ArrayList<Directory>) {
+        ensureBackgroundThread {
+            try {
+                val clone = dirs.clone() as ArrayList<Directory>
+                checkInvalidDirectories(clone)
+            } catch (ignored: Exception) {
+            }
+        }
+    }
+
+    private fun rebuildMediaCache() {
+        // Controlled rebuild entrypoint used by pull-to-refresh and exceptional recovery paths.
+        binding.directoriesRefreshLayout.isRefreshing = true
+        if (isRPlus()) {
+            syncMediaStoreAndLoadDirectories()
+        } else {
+            getDirectories()
         }
     }
 
@@ -665,7 +736,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                 }
 
                 if (result.success) {
-                    refreshAlbumListFromCache()
+                    binding.directoriesRefreshLayout.isRefreshing = false
                 } else {
                     getDirectories()
                 }
@@ -1878,7 +1949,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                 }
 
                 if (result.success) {
-                    refreshAlbumListFromCache()
+                    binding.directoriesRefreshLayout.isRefreshing = false
                 } else {
                     refreshChangedDirectory(changedPath)
                 }
@@ -1902,7 +1973,9 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                 }
 
                 refreshDirectoryCache(parentPath)
-                refreshAlbumListFromCache()
+                runOnUiThread {
+                    binding.directoriesRefreshLayout.isRefreshing = false
+                }
             } catch (e: Exception) {
                 runOnUiThread { getDirectories() }
             }
@@ -1985,26 +2058,6 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             cachedPaths
                 .filter { !currentPaths.contains(it) }
                 .forEach { mediaDB.deleteMediumPath(it) }
-        }
-    }
-
-    private fun refreshAlbumListFromCache() {
-        val getImages = mIsPickImageIntent || mIsGetImageContentIntent
-        val getVideos = mIsPickVideoIntent || mIsGetVideoContentIntent
-        getCachedDirectories(getVideos && !getImages, getImages && !getVideos) {
-            val dirs = addTempFolderIfNeeded(it)
-            dirs.removeAll { directory -> directory.areFavorites() }
-            addMissingManagedFolders(dirs)
-            val sortedDirs = getSortedDirectories(dirs)
-            rememberVisibleFoldersAsManaged(sortedDirs)
-            mDirs = sortedDirs.clone() as ArrayList<Directory>
-            mLoadedInitialPhotos = true
-
-            runOnUiThread {
-                binding.directoriesRefreshLayout.isRefreshing = false
-                checkPlaceholderVisibility(sortedDirs)
-                setupAdapter(sortedDirs.clone() as ArrayList<Directory>)
-            }
         }
     }
 
@@ -2100,7 +2153,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
     override fun refreshItems() {
         mRivuRefreshStartedAt = System.currentTimeMillis()
         Log.d("RivuRename", "MainActivity.refreshItems start")
-        getDirectories()
+        rebuildMediaCache()
     }
 
     override fun recheckPinnedFolders() {

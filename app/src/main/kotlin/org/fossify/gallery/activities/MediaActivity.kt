@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.Handler
+import android.util.Log
 import android.view.ViewGroup
 import android.widget.RelativeLayout
 import androidx.lifecycle.Lifecycle
@@ -36,6 +37,7 @@ import org.fossify.commons.extensions.deleteFiles
 import org.fossify.commons.extensions.getDoesFilePathExist
 import org.fossify.commons.extensions.getFilenameFromPath
 import org.fossify.commons.extensions.getIsPathDirectory
+import org.fossify.commons.extensions.getParentPath
 import org.fossify.commons.extensions.getProperBackgroundColor
 import org.fossify.commons.extensions.getProperPrimaryColor
 import org.fossify.commons.extensions.getProperTextColor
@@ -339,7 +341,26 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
         }
 
         if (shouldRefresh) {
+            syncMediaStoreChange(changedPath)
+        }
+    }
+
+    private fun syncMediaStoreChange(changedPath: String?) {
+        if (!isRPlus()) {
             rebuildMediaCache()
+            return
+        }
+
+        val affectedParentPath = changedPath?.getParentPath()?.takeIf { it.isNotBlank() }
+        ensureBackgroundThread {
+            val result = MediaStoreSyncRepository(applicationContext).syncIncrementally(affectedParentPath)
+            runOnUiThread {
+                binding.mediaRefreshLayout.isRefreshing = false
+                Log.d(
+                    "RivuMediaSync",
+                    "MediaActivity observer sync success=${result.success} changed=${result.changedParentPaths.size} affected=$affectedParentPath"
+                )
+            }
         }
     }
 
@@ -383,9 +404,8 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
                 !mShowAll && mPath != RECYCLE_BIN && mPath != FAVORITES
             findItem(R.id.open_recycle_bin).isVisible = config.useRecycleBin && mPath != RECYCLE_BIN
 
-            findItem(R.id.temporarily_show_hidden).isVisible = !config.shouldShowHidden
-            findItem(R.id.stop_showing_hidden).isVisible =
-                (!isRPlus() || isExternalStorageManager()) && config.temporarilyShowHidden
+            findItem(R.id.temporarily_show_hidden)?.isVisible = false
+            findItem(R.id.stop_showing_hidden)?.isVisible = false
 
             findItem(R.id.set_as_default_folder).isVisible = !isDefaultFolder
             findItem(R.id.unset_as_default_folder).isVisible = isDefaultFolder
@@ -594,6 +614,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
                 runOnUiThread {
                     binding.mediaRefreshLayout.isRefreshing = false
                     if (!result.success) {
+                        Log.d("RivuMediaSync", "MediaActivity sync fallback to legacy getMedia path=$mPath showAll=$mShowAll")
                         getMedia()
                     }
                 }
@@ -615,9 +636,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
     private fun getMediaAdapter() = binding.mediaGrid.adapter as? MediaAdapter
 
     private fun setupAdapter() {
-        if (!mShowAll && isDirEmpty()) {
-            return
-        }
+        updateEmptyDirectoryState()
 
         val currAdapter = binding.mediaGrid.adapter
         if (currAdapter == null) {
@@ -896,37 +915,20 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
         mCurrAsyncTask!!.execute()
     }
 
-    private fun isDirEmpty(): Boolean {
-        return if (mMedia.isEmpty() && config.filterMedia > 0) {
-            if (mPath == FAVORITES) {
-                ensureBackgroundThread {
-                    directoryDB.deleteDirPath(FAVORITES)
-                }
+    private fun updateEmptyDirectoryState() {
+        if (mMedia.isNotEmpty() || config.filterMedia <= 0) {
+            return
+        }
 
-                false
-            } else if (mPath != RECYCLE_BIN) {
-                deleteDirectoryIfEmpty()
-                deleteDBDirectory()
-                finish()
-                true
-            } else {
-                binding.mediaEmptyTextPlaceholder.setText(org.fossify.commons.R.string.no_items_found)
-                binding.mediaEmptyTextPlaceholder.beVisible()
-                binding.mediaEmptyTextPlaceholder2.beGone()
-                true
-            }
+        if (mPath == RECYCLE_BIN) {
+            binding.mediaEmptyTextPlaceholder.setText(org.fossify.commons.R.string.no_items_found)
         } else {
-            false
+            binding.mediaEmptyTextPlaceholder.setText(R.string.no_media_with_filters)
         }
-    }
 
-    private fun deleteDBDirectory() {
-        ensureBackgroundThread {
-            try {
-                directoryDB.deleteDirPath(mPath)
-            } catch (ignored: Exception) {
-            }
-        }
+        binding.mediaEmptyTextPlaceholder.beVisible()
+        binding.mediaEmptyTextPlaceholder2.beVisibleIf(mPath != RECYCLE_BIN)
+        binding.mediaFastscroller.beGone()
     }
 
     private fun createNewFolder() {
@@ -1270,9 +1272,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
             }
 
             if (mMedia.isEmpty()) {
-                deleteDirectoryIfEmpty()
-                deleteDBDirectory()
-                finish()
+                updateEmptyDirectoryState()
             }
         }
     }

@@ -5,6 +5,7 @@ import android.provider.BaseColumns
 import android.provider.MediaStore
 import android.provider.MediaStore.Files
 import android.provider.MediaStore.Images
+import android.util.Log
 import org.fossify.commons.extensions.getIntValue
 import org.fossify.commons.extensions.getLongValue
 import org.fossify.commons.extensions.getParentPath
@@ -35,7 +36,7 @@ class MediaStoreSyncRepository(private val context: Context) {
         val usedFullImport: Boolean = false
     )
 
-    fun syncIncrementally(): SyncResult {
+    fun syncIncrementally(affectedParentPath: String? = null): SyncResult {
         if (!isRPlus()) {
             return SyncResult(success = false)
         }
@@ -44,7 +45,7 @@ class MediaStoreSyncRepository(private val context: Context) {
             val changedParentPaths = linkedSetOf<String>()
             var usedFullImport = false
             MediaStore.getExternalVolumeNames(context).forEach { volumeName ->
-                val result = syncVolume(volumeName)
+                val result = syncVolume(volumeName, affectedParentPath)
                 changedParentPaths.addAll(result.changedParentPaths)
                 usedFullImport = usedFullImport || result.usedFullImport
             }
@@ -53,13 +54,15 @@ class MediaStoreSyncRepository(private val context: Context) {
                 context.refreshDirectoriesFromCache(changedParentPaths)
             }
 
+            Log.d("RivuMediaSync", "sync success changed=${changedParentPaths.size} full=$usedFullImport affected=$affectedParentPath")
             SyncResult(success = true, changedParentPaths = changedParentPaths, usedFullImport = usedFullImport)
         } catch (e: Exception) {
+            Log.d("RivuMediaSync", "sync failed affected=$affectedParentPath", e)
             SyncResult(success = false)
         }
     }
 
-    private fun syncVolume(volumeName: String): SyncResult {
+    private fun syncVolume(volumeName: String, affectedParentPath: String?): SyncResult {
         val version = MediaStore.getVersion(context, volumeName)
         val generation = MediaStore.getGeneration(context, volumeName)
         val currentState = context.mediaStoreSyncStateDB.getState(volumeName)
@@ -68,7 +71,9 @@ class MediaStoreSyncRepository(private val context: Context) {
         val result = if (shouldDoFullImport) {
             importFullVolume(volumeName)
         } else if (generation > currentState.generation) {
-            importVolumeDelta(volumeName, currentState.generation)
+            importVolumeDelta(volumeName, currentState.generation, affectedParentPath)
+        } else if (!affectedParentPath.isNullOrBlank()) {
+            reconcileKnownFolder(volumeName, affectedParentPath)
         } else {
             SyncResult(success = true)
         }
@@ -115,10 +120,14 @@ class MediaStoreSyncRepository(private val context: Context) {
         return SyncResult(success = true, changedParentPaths = changedParentPaths, usedFullImport = true)
     }
 
-    private fun importVolumeDelta(volumeName: String, lastGeneration: Long): SyncResult {
+    private fun importVolumeDelta(volumeName: String, lastGeneration: Long, affectedParentPath: String?): SyncResult {
         val favorites = context.favoritesDB.getValidFavoritePaths().toHashSet()
         val changedParentPaths = linkedSetOf<String>()
         val importedMedia = arrayListOf<Medium>()
+
+        if (!affectedParentPath.isNullOrBlank()) {
+            changedParentPaths.add(affectedParentPath)
+        }
 
         queryMediaStore(volumeName, lastGeneration) { medium ->
             val existing = context.mediaDB.getMediaFromStoreId(volumeName, medium.mediaStoreId)
@@ -131,8 +140,13 @@ class MediaStoreSyncRepository(private val context: Context) {
         }
 
         if (importedMedia.isEmpty()) {
-            // MediaStore generations do not expose pure deletions reliably, fall back to the legacy rebuild path.
-            return SyncResult(success = false)
+            return if (!affectedParentPath.isNullOrBlank()) {
+                Log.d("RivuMediaSync", "pure deletion delta volume=$volumeName parent=$affectedParentPath")
+                reconcileKnownFolder(volumeName, affectedParentPath)
+            } else {
+                Log.d("RivuMediaSync", "delta empty without affected parent volume=$volumeName")
+                SyncResult(success = false)
+            }
         }
 
         context.mediaDB.insertAll(importedMedia)
@@ -141,6 +155,11 @@ class MediaStoreSyncRepository(private val context: Context) {
         }
 
         return SyncResult(success = true, changedParentPaths = changedParentPaths)
+    }
+
+    private fun reconcileKnownFolder(volumeName: String, parentPath: String): SyncResult {
+        reconcileFolderAgainstMediaStore(volumeName, parentPath)
+        return SyncResult(success = true, changedParentPaths = setOf(parentPath))
     }
 
     private fun queryMediaStore(

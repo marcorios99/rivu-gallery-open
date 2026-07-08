@@ -15,6 +15,7 @@ import android.widget.ImageView
 import android.widget.RelativeLayout
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.content.res.AppCompatResources
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.RecyclerView
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
@@ -153,6 +154,8 @@ class DirectoryAdapter(
     var timeFormat = activity.getTimeFormat()
 
     init {
+        dirs = ArrayList(dirs.map { it.copy() })
+        currentDirectoriesHash = dirs.hashCode()
         setupDragListener(true)
         fillLockedFolders()
     }
@@ -923,12 +926,44 @@ class DirectoryAdapter(
     }
 
     fun updateDirs(newDirs: ArrayList<Directory>) {
-        val directories = newDirs.clone() as ArrayList<Directory>
+        val directories = ArrayList(newDirs.map { it.copy() })
+
         if (directories.hashCode() != currentDirectoriesHash) {
+            val diffResult = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+                override fun getOldListSize() = dirs.size
+
+                override fun getNewListSize() = directories.size
+
+                override fun areItemsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean {
+                    val oldItem = dirs[oldItemPosition]
+                    val newItem = directories[newItemPosition]
+                    return oldItem.path.equals(newItem.path, ignoreCase = true)
+                }
+
+                override fun areContentsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean {
+                    val oldItem = dirs[oldItemPosition]
+                    val newItem = directories[newItemPosition]
+
+                    return oldItem.path == newItem.path &&
+                        oldItem.tmb == newItem.tmb &&
+                        oldItem.name == newItem.name &&
+                        oldItem.mediaCnt == newItem.mediaCnt &&
+                        oldItem.modified == newItem.modified &&
+                        oldItem.taken == newItem.taken &&
+                        oldItem.size == newItem.size &&
+                        oldItem.location == newItem.location &&
+                        oldItem.types == newItem.types &&
+                        oldItem.sortValue == newItem.sortValue &&
+                        oldItem.subfoldersCount == newItem.subfoldersCount &&
+                        oldItem.subfoldersMediaCount == newItem.subfoldersMediaCount &&
+                        oldItem.containsMediaFilesDirectly == newItem.containsMediaFilesDirectly
+                }
+            })
+
             currentDirectoriesHash = directories.hashCode()
             dirs = directories
             fillLockedFolders()
-            notifyDataSetChanged()
+            diffResult.dispatchUpdatesTo(this)
             finishActMode()
         }
     }

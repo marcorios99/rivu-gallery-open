@@ -11,6 +11,7 @@ import android.widget.ImageView
 import android.widget.Toast
 import androidx.appcompat.content.res.AppCompatResources
 import androidx.core.view.allViews
+import androidx.recyclerview.widget.DiffUtil
 import com.bumptech.glide.Glide
 import com.qtalk.recyclerviewfastscroller.RecyclerViewFastScroller
 import org.fossify.commons.activities.BaseSimpleActivity
@@ -630,9 +631,48 @@ class MediaAdapter(
     fun updateMedia(newMedia: ArrayList<ThumbnailItem>) {
         val thumbnailItems = newMedia.clone() as ArrayList<ThumbnailItem>
         if (thumbnailItems.hashCode() != currentMediaHash) {
+            val diffResult = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+                override fun getOldListSize() = media.size
+
+                override fun getNewListSize() = thumbnailItems.size
+
+                override fun areItemsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean {
+                    val oldItem = media[oldItemPosition]
+                    val newItem = thumbnailItems[newItemPosition]
+
+                    return when {
+                        oldItem is Medium && newItem is Medium -> oldItem.path.equals(newItem.path, ignoreCase = true)
+                        oldItem is ThumbnailSection && newItem is ThumbnailSection -> oldItem.title == newItem.title
+                        else -> false
+                    }
+                }
+
+                override fun areContentsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean {
+                    val oldItem = media[oldItemPosition]
+                    val newItem = thumbnailItems[newItemPosition]
+
+                    return when {
+                        oldItem is Medium && newItem is Medium -> {
+                            oldItem.path == newItem.path &&
+                                oldItem.name == newItem.name &&
+                                oldItem.modified == newItem.modified &&
+                                oldItem.taken == newItem.taken &&
+                                oldItem.size == newItem.size &&
+                                oldItem.type == newItem.type &&
+                                oldItem.videoDuration == newItem.videoDuration &&
+                                oldItem.isFavorite == newItem.isFavorite &&
+                                oldItem.deletedTS == newItem.deletedTS
+                        }
+
+                        oldItem is ThumbnailSection && newItem is ThumbnailSection -> oldItem.title == newItem.title
+                        else -> oldItem == newItem
+                    }
+                }
+            })
+
             currentMediaHash = thumbnailItems.hashCode()
             media = thumbnailItems
-            notifyDataSetChanged()
+            diffResult.dispatchUpdatesTo(this)
             finishActMode()
         }
     }

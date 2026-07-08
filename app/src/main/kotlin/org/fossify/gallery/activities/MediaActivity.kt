@@ -180,9 +180,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
             padBottomImeAndSystem = listOf(binding.mediaGrid)
         )
 
-        if (mShowAll) {
-            registerFileUpdateListener()
-        }
+        registerFileUpdateListener()
 
         binding.mediaEmptyTextPlaceholder2.setOnClickListener {
             showFilterMediaDialog()
@@ -300,11 +298,37 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
             config.temporarilyShowHidden = false
             config.tempSkipDeleteConfirmation = false
             config.tempSkipRecycleBin = false
-            unregisterFileUpdateListener()
             GalleryDatabase.destroyInstance()
         }
 
+        unregisterFileUpdateListener()
         mTempShowHiddenHandler.removeCallbacksAndMessages(null)
+    }
+
+    override fun onMediaStoreChanged(changedPath: String?) {
+        if (isDestroyed || isFinishing) {
+            return
+        }
+
+        if (config.getFolderSorting(mPath) and SORT_BY_RANDOM != 0) {
+            return
+        }
+
+        if (mIsGettingMedia) {
+            return
+        }
+
+        val shouldRefresh = when {
+            mShowAll -> true
+            changedPath == null -> true
+            File(changedPath).parent.equals(mPath, ignoreCase = true) -> true
+            else -> false
+        }
+
+        if (shouldRefresh) {
+            mLoadedInitialPhotos = true
+            getMedia()
+        }
     }
 
     override fun onBackPressedCompat(): Boolean {

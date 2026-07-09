@@ -122,6 +122,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
     override var isSearchBarEnabled = true
     
     private val LAST_MEDIA_CHECK_PERIOD = 3000L
+    private val KNOWN_MEDIA_CHANGE_REFRESH_DELAY = 500L
 
     private var mPath = ""
     private var mIsGetImageIntent = false
@@ -333,9 +334,21 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
             if (resultCode == RESULT_OK && resultData != null) {
                 mMedia.clear()
                 refreshItems()
+                scheduleKnownMediaChangeRefresh()
             }
         }
         super.onActivityResult(requestCode, resultCode, resultData)
+    }
+
+    private fun scheduleKnownMediaChangeRefresh(remainingAttempts: Int = 3) {
+        mLastMediaHandler.removeCallbacksAndMessages(null)
+        mLastMediaHandler.postDelayed({
+            if (mIsGettingMedia && remainingAttempts > 0) {
+                scheduleKnownMediaChangeRefresh(remainingAttempts - 1)
+            } else {
+                getMedia()
+            }
+        }, KNOWN_MEDIA_CHANGE_REFRESH_DELAY)
     }
 
     private fun refreshMenuItems() {

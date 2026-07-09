@@ -811,14 +811,17 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
     }
 
     override fun deleteFolders(folders: ArrayList<File>) {
+        // Importante: no filtrar solo por it.isDirectory.
+        // Si es un registro fantasma y la carpeta física ya no existe,
+        // File(path).isDirectory será false y nunca podríamos limpiarlo.
         val fileDirItems = folders
             .asSequence()
-            .filter { it.isDirectory }
             .map { FileDirItem(it.absolutePath, it.name, true) }
             .toMutableList() as ArrayList<FileDirItem>
 
         when {
             fileDirItems.isEmpty() -> return
+
             fileDirItems.size == 1 -> {
                 try {
                     toast(
@@ -850,17 +853,26 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         val itemsToDelete = ArrayList<FileDirItem>()
         val filter = config.filterMedia
         val showHidden = config.shouldShowHidden
-        fileDirItems.filter { it.isDirectory }.forEach {
+
+        fileDirItems.forEach {
             val files = File(it.path).listFiles()
             files?.filter {
                 it.absolutePath.isMediaFile()
-                        && (showHidden || !it.name.startsWith('.'))
-                        && ((it.isImageFast() && filter and TYPE_IMAGES != 0)
-                        || (it.isVideoFast() && filter and TYPE_VIDEOS != 0)
-                        || (it.isGif() && filter and TYPE_GIFS != 0)
-                        || (it.isRawFast() && filter and TYPE_RAWS != 0)
-                        || (it.isSvg() && filter and TYPE_SVGS != 0))
+                    && (showHidden || !it.name.startsWith('.'))
+                    && ((it.isImageFast() && filter and TYPE_IMAGES != 0)
+                    || (it.isVideoFast() && filter and TYPE_VIDEOS != 0)
+                    || (it.isGif() && filter and TYPE_GIFS != 0)
+                    || (it.isRawFast() && filter and TYPE_RAWS != 0)
+                    || (it.isSvg() && filter and TYPE_SVGS != 0))
             }?.mapTo(itemsToDelete) { it.toFileDirItem(applicationContext) }
+        }
+
+        // Caso clave: álbum/carpeta vacía o fantasma.
+        // No hay archivos multimedia que borrar, así que limpiamos directamente
+        // managedFolders + directoryDB y, si existe físicamente y está vacía, intentamos borrar la carpeta.
+        if (itemsToDelete.isEmpty()) {
+            deleteSelectedEmptyFolders(folders)
+            return
         }
 
         if (config.useRecycleBin && !config.tempSkipRecycleBin) {
@@ -883,36 +895,74 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         fileDirItems: ArrayList<FileDirItem>,
         folders: ArrayList<File>
     ) {
-        val OTGPath = config.OTGPath
         deleteFiles(fileDirItems) {
             ensureBackgroundThread {
-                folders.filter {
-                    it.isDirectory && it.toFileDirItem(this).getProperFileCount(this, true) == 0
-                }.forEach {
-                    Log.d("RivuManaged", "deleting selected empty folder path=${it.absolutePath}")
-                    tryDeleteFileDirItem(it.toFileDirItem(this), true, true)
-                }
-
-                folders.filter { !getDoesFilePathExist(it.absolutePath, OTGPath) }.forEach {
-                    config.removeManagedFolder(it.absolutePath)
-                    Log.d("RivuManaged", "removed managed folder after delete path=${it.absolutePath}")
-                    directoryDB.deleteDirPath(it.absolutePath)
-                }
+                cleanupSelectedFoldersAfterDelete(folders, forceRemoveFromManaged = false)
 
                 if (config.deleteEmptyFolders) {
                     folders.filter {
                         !it.absolutePath.isDownloadsFolder()
-                                && it.isDirectory
-                                && it.toFileDirItem(this).getProperFileCount(this, true) == 0
+                            && it.isDirectory
+                            && it.toFileDirItem(this).getProperFileCount(this, true) == 0
+                    }.forEach {
+                        tryDeleteFileDirItem(it.toFileDirItem(this), true, true)
                     }
-                        .forEach {
-                            tryDeleteFileDirItem(it.toFileDirItem(this), true, true)
-                        }
                 }
 
                 runOnUiThread {
                     refreshItems()
                 }
+            }
+        }
+    }
+
+    private fun deleteSelectedEmptyFolders(folders: ArrayList<File>) {
+        ensureBackgroundThread {
+            cleanupSelectedFoldersAfterDelete(folders, forceRemoveFromManaged = true)
+
+            runOnUiThread {
+                refreshItems()
+            }
+        }
+    }
+
+    private fun cleanupSelectedFoldersAfterDelete(
+        folders: ArrayList<File>,
+        forceRemoveFromManaged: Boolean
+    ) {
+        val OTGPath = config.OTGPath
+
+        folders.forEach { folder ->
+            val path = folder.absolutePath.trimEnd('/')
+            if (path.isEmpty()) {
+                return@forEach
+            }
+
+            val exists = getDoesFilePathExist(path, OTGPath)
+            val isEmpty = try {
+                !exists || (folder.isDirectory && folder.toFileDirItem(this).getProperFileCount(this, true) == 0)
+            } catch (e: Exception) {
+                !exists
+            }
+
+            if (forceRemoveFromManaged || isEmpty) {
+                Log.d("RivuManaged", "removing selected folder from managed/db path=$path exists=$exists empty=$isEmpty force=$forceRemoveFromManaged")
+                config.removeManagedFolder(path)
+                directoryDB.deleteDirPath(path)
+            }
+
+            if (exists && folder.isDirectory && isEmpty) {
+                try {
+                    Log.d("RivuManaged", "trying physical delete of empty folder path=$path")
+                    tryDeleteFileDirItem(folder.toFileDirItem(this), true, true)
+                } catch (e: Exception) {
+                    Log.e("RivuManaged", "failed physical delete of empty folder path=$path", e)
+                }
+            }
+
+            if (!getDoesFilePathExist(path, OTGPath)) {
+                config.removeManagedFolder(path)
+                directoryDB.deleteDirPath(path)
             }
         }
     }

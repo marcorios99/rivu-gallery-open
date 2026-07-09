@@ -1077,10 +1077,12 @@ fun Context.getFavoriteFromPath(path: String): Favorite {
 fun Context.updateFavorite(path: String, isFavorite: Boolean) {
     try {
         if (isFavorite) {
-            favoritesDB.insert(getFavoriteFromPath(path))
+            favoritesDB.insert(Favorite(null, path.getFilenameFromPath(), path, path.getParentPath()))
         } else {
             favoritesDB.deleteFavoritePath(path)
         }
+
+        mediaDB.updateFavorite(path, isFavorite)
     } catch (e: Exception) {
         toast(org.fossify.commons.R.string.unknown_error_occurred)
     }

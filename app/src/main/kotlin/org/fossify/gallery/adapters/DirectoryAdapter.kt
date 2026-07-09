@@ -253,6 +253,8 @@ class DirectoryAdapter(
             val reorderedFoldersList = dirs.map { it.path }
             config.customFoldersOrder = TextUtils.join("|||", reorderedFoldersList)
             config.directorySorting = SORT_BY_CUSTOM
+            currentDirectoriesHash = dirs.hashCode()
+
         }
 
         isDragAndDropping = false
@@ -923,6 +925,9 @@ class DirectoryAdapter(
     }
 
     fun updateDirs(newDirs: ArrayList<Directory>) {
+        if (isDragAndDropping) {
+                return
+            }
         val directories = newDirs.clone() as ArrayList<Directory>
         if (directories.hashCode() != currentDirectoriesHash) {
             currentDirectoriesHash = directories.hashCode()

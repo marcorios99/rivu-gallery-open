@@ -5,7 +5,6 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.Handler
-import android.util.Log
 import android.view.ViewGroup
 import android.widget.RelativeLayout
 import androidx.core.net.toUri
@@ -123,7 +122,6 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
     override var isSearchBarEnabled = true
     
     private val LAST_MEDIA_CHECK_PERIOD = 3000L
-    private val KNOWN_MEDIA_CHANGE_REFRESH_DELAY = 500L
 
     private var mPath = ""
     private var mIsGetImageIntent = false
@@ -335,21 +333,9 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
             if (resultCode == RESULT_OK && resultData != null) {
                 mMedia.clear()
                 refreshItems()
-                scheduleKnownMediaChangeRefresh()
             }
         }
         super.onActivityResult(requestCode, resultCode, resultData)
-    }
-
-    private fun scheduleKnownMediaChangeRefresh(remainingAttempts: Int = 3) {
-        mLastMediaHandler.removeCallbacksAndMessages(null)
-        mLastMediaHandler.postDelayed({
-            if (mIsGettingMedia && remainingAttempts > 0) {
-                scheduleKnownMediaChangeRefresh(remainingAttempts - 1)
-            } else {
-                getMedia()
-            }
-        }, KNOWN_MEDIA_CHANGE_REFRESH_DELAY)
     }
 
     private fun refreshMenuItems() {
@@ -799,33 +785,23 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
             ensureBackgroundThread {
                 val oldMedia = mMedia.clone() as ArrayList<ThumbnailItem>
                 val newMedia = it
-
                 try {
                     gotMedia(newMedia, false)
 
-                    // En Android 11+ Room ya se actualiza por MediaStoreSyncRepository.
-                    // No debemos borrar mediaDB desde este escaneo legacy, porque si el
-                    // async scan devuelve un resultado parcial o temporalmente vacío,
-                    // los álbumes pueden bajar a 0 hasta que MediaStore vuelva a sincronizar.
-                    if (!isRPlus()) {
-                        val newPaths = newMedia
-                            .mapNotNull { it as? Medium }
-                            .map { it.path }
-
-                        oldMedia
-                            .mapNotNull { it as? Medium }
-                            .filter { !newPaths.contains(it.path) }
-                            .forEach {
-                                if (mPath == FAVORITES && getDoesFilePathExist(it.path)) {
-                                    favoritesDB.deleteFavoritePath(it.path)
-                                    mediaDB.updateFavorite(it.path, false)
-                                } else {
-                                    mediaDB.deleteMediumPath(it.path)
-                                }
+                    // remove cached files that are no longer valid for whatever reason
+                    val newPaths = newMedia.mapNotNull { it as? Medium }.map { it.path }
+                    oldMedia
+                        .mapNotNull { it as? Medium }
+                        .filter { !newPaths.contains(it.path) }
+                        .forEach {
+                            if (mPath == FAVORITES && getDoesFilePathExist(it.path)) {
+                                favoritesDB.deleteFavoritePath(it.path)
+                                mediaDB.updateFavorite(it.path, false)
+                            } else {
+                                mediaDB.deleteMediumPath(it.path)
                             }
-                    }
+                        }
                 } catch (e: Exception) {
-                    Log.e("RivuZero", "startAsyncTask failed path=$mPath", e)
                 }
             }
         }

@@ -24,7 +24,7 @@ fun hasSigningVars(): Boolean {
 
 base {
     val versionCode = project.property("VERSION_CODE").toString().toInt()
-    archivesName = "Rivu-Gallery-$versionCode"
+    archivesName = "rivu-gallery-$versionCode"
 }
 
 android {

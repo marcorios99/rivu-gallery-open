@@ -69,7 +69,6 @@ import org.fossify.gallery.extensions.launchResizeMultipleImagesDialog
 import org.fossify.gallery.extensions.loadImage
 import org.fossify.gallery.extensions.openEditor
 import org.fossify.gallery.extensions.openPath
-import org.fossify.gallery.extensions.rescanFolderMedia
 import org.fossify.gallery.extensions.restoreRecycleBinPaths
 import org.fossify.gallery.extensions.saveRotatedImageToFile
 import org.fossify.gallery.extensions.setAs
@@ -501,8 +500,6 @@ class MediaAdapter(
         ) {
             val destinationPath = it
             config.tempFolderPath = ""
-            activity.applicationContext.rescanFolderMedia(destinationPath)
-            activity.applicationContext.rescanFolderMedia(fileDirItems.first().getParentPath())
 
             val expectedPaths = fileDirItems.map { "$destinationPath/${it.name}" }
             val newPaths = resolveExistingDestinationPaths(fileDirItems, destinationPath, destinationPathsBeforeOperation)
